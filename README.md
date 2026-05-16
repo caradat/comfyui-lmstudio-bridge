@@ -67,6 +67,7 @@
 | `temperature` | `FLOAT` | `0.6` (0.0–2.0, step 0.1) | Randomness – lower = more deterministic. |
 | `image` | `IMAGE` (optional) | – | Image input for vision models. |
 | `model_key` | `STRING` (optional) | `""` | Specific model ID. If empty, the first **loaded** model from LM Studio is used automatically. |
+| `api_token` | `STRING` (optional) | `""` | API token for authentication if enabled in LM Studio. |
 | `debug` | `BOOLEAN` | `False` | Enable verbose logging in the ComfyUI console. |
 | `timeout_seconds` | `INT` | `300` (10–3600) | Request timeout. |
 
@@ -74,6 +75,16 @@
 - `Generated Text` (`STRING`) – the model’s response.
 
 > **Note on `IS_CHANGED`:** The node includes a hash of all inputs (including image data when present). This ensures that ComfyUI re‑executes the node whenever any parameter or the uploaded image changes.
+
+---
+
+## 🔐 Security
+
+If you have enabled **"Require Authentication"** in LM Studio's **Developer → Server Settings**, you must provide an API token in the `api_token` input.
+
+- **To create a token**: In LM Studio, go to **Developer → Server Settings → Manage Tokens** and create a new token.
+- **Best Practice**: Always use authentication when running LM Studio on a network-accessible machine to prevent unauthorized access.
+- **Warning**: Never commit your API token to version control (e.g., GitHub). The token grants full access to your LM Studio server.
 
 ---
 
@@ -138,45 +149,4 @@ Make sure your LM Studio server is using the **native API** (the default when yo
 | Problem | Likely Fix |
 |---------|-------------|
 | `Error: Cannot connect to LM Studio server at host:port` | LM Studio must be **running** and the **server started** (button in the Server tab). |
-| `Error: The LM Studio server is accessible, but no models are known. Load a model in LM Studio and try again.` | Load at least one model in LM Studio **before** starting the server. |
-| `Error when requesting the model list: ...` | Check network connectivity or firewall. The node uses HTTP GET to `/api/v1/models`. |
-| `Image encoding failed` | The input image tensor may be invalid. Try using a **Load Image** node and connect it directly. |
-| `Error: Request to LM Studio server failed: ...` | Inspect the full error in the console; enable `debug=True` for more details. |
-| Response is empty or `No content generated.` | The model may not have produced any output. Check your prompt and system prompt. |
-| `Timeout after X seconds` | Increase `timeout_seconds` or check system load (some large models can be slow). |
-
-**Enable `debug = True`** to see detailed logs:
-- Model detection process
-- Payload (truncated for large images)
-- HTTP response status
-- Preview of the generated text
-
----
-
-## 📚 Example Workflow
-
-1. **Load an image** (e.g., a photograph of a landscape).
-2. **LM Studio Bridge** node:
-    - `prompt`: `"Describe this image in one short sentence for use as a Stable Diffusion prompt."`
-    - Connect the image to the `image` input.
-    - `model_key`: leave empty (auto‑detects your loaded vision model).
-    - `temperature`: `0.4` (more focused).
-3. Connect the `Generated Text` output to a **Show Text** node.
-
-Run the workflow – the model writes a caption. Then you can copy that caption into a positive prompt for Stable Diffusion.
-
-> For a full visual example, see `workflow.png` in the repository.
-
----
-
-## 📄 License
-
-This project is licensed under the **MIT License** – see the [LICENSE](LICENSE) file for details.
-
----
-
-## 🙏 Acknowledgements
-
-- [ComfyUI](https://github.com/comfyanonymous/ComfyUI) – the incredible node‑based UI.
-- [LM Studio](https://lmstudio.ai/) – making local LLMs easy to run and serve.
-- Built by [caradat](https://github.com/caradat).
+| `
