@@ -1,26 +1,21 @@
-"""
-@author: caradat
-@title: LM Studio Bridge
-@description: This extension provides a custom node for ComfyUI that integrates with LM Studio's REST API.
-Uses the native LM Studio API format.
-https://lmstudio.ai/docs/developer/rest/chat
-"""
-
 import base64
 import hashlib
+import re
+import urllib.parse
+import copy
 
 import requests
 import numpy as np
+import torch
 from PIL import Image
-import urllib.parse
 
 # Import the standard library 'io' module under an alias to avoid naming conflict.
 # The 'comfy_api.latest' package also exports an 'io' module for ComfyUI node definitions.
-# We need the standard 'io.BytesIO' for in-memory image encoding, so we alias it as 'system_io'.
 import io as system_io
 from comfy_api.latest import ComfyExtension, io, ui
 
 # Global session for keep-alive support
+# WARNING: This is a global object and is not thread-safe. In a multi-threaded environment, it should be replaced with a threading.local() instance.
 _http_session = requests.Session()
 
 # Default server settings
@@ -35,25 +30,27 @@ class LMStudioBridgeNode(io.ComfyNode):
     @classmethod
     def define_schema(cls) -> io.Schema:
         return io.Schema(
-            node_id="expo.LMStudioBridge",
+            node_id="caradat.LMStudioBridge",
             display_name="LM Studio Bridge",
-            category="ComfyExpo/REST",
+            category="caradat",
             description="Integrates with LM Studio's REST API for local LLM inference.",
             inputs=[
                 io.String.Input("prompt", default="Make the image description. Return only a clean detailed prompt:"),
                 io.String.Input("system_prompt", default="You are a helpful AI assistant."),
                 io.String.Input("host", default=DEFAULT_HOST),
                 io.Int.Input("port", default=DEFAULT_PORT, min=1, max=65535),
-                io.Int.Input("max_output_tokens", default=2000, min=1, max=4096),
+                io.Int.Input("max_output_tokens", default=4096, min=1, max=16536),
                 io.Float.Input("temperature", default=0.6, min=0.0, max=2.0, step=0.1),
-                io.Image.Input("image", optional=True),
+                io.Image.Input("images", optional=True),
                 io.String.Input("model_key", default=""),
-                io.String.Input("api_token", default="", multiline=False, placeholder="lms-..."),
-                io.Boolean.Input("debug", default=False),
-                io.Int.Input("timeout_seconds", default=300, min=10, max=3600, step=1),
+                io.Combo.Input("reasoning", options=["off", "low", "medium", "high", "on"], default="off", advanced=True),
+                io.String.Input("api_token", default="", multiline=False, placeholder="lms-...", advanced=True),
+                io.Boolean.Input("debug", default=False, advanced=True),
+                io.Int.Input("timeout_seconds", default=300, min=10, max=3600, step=1, advanced=True),
             ],
             outputs=[
-                io.String.Output(display_name="Generated Text"),
+                io.String.Output(display_name="Reasoning"),
+                io.String.Output(display_name="Message")
             ],
         )
 
@@ -62,31 +59,38 @@ class LMStudioBridgeNode(io.ComfyNode):
         h = hashlib.sha256()
         for key in ["prompt", "system_prompt", "host", "port", "max_output_tokens", "temperature", "model_key", "debug", "timeout_seconds"]:
             h.update(str(kwargs.get(key, "")).encode())
-        if "image" in kwargs and kwargs["image"] is not None:
-            try:
-                img_np = kwargs["image"].cpu().numpy() if hasattr(kwargs["image"], 'cpu') else np.array(kwargs["image"])
-                if img_np.dtype != np.uint8:
-                    img_np = (np.clip(img_np, 0, 1) * 255).astype(np.uint8)
-                if img_np.ndim == 4:
-                    img_np = img_np[0]
-                h.update(img_np.tobytes())
-            except Exception:
-                h.update(b"image_error_placeholder")
+
+        images = kwargs.get("images")
+        if images is not None:
+            if isinstance(images, torch.Tensor):
+                img_list = [images[i] for i in range(images.shape[0])]
+            elif isinstance(images, list):
+                img_list = images
+            else:
+                img_list = [images]
+
+            for img in img_list:
+                try:
+                    img_np = img.cpu().numpy() if hasattr(img, 'cpu') else np.array(img)
+                    if img_np.dtype != np.uint8:
+                        img_np = (np.clip(img_np, 0, 1) * 255).astype(np.uint8)
+                    if img_np.ndim == 4:
+                        img_np = img_np[0]
+                    h.update(img_np.tobytes())
+                except Exception:
+                    h.update(b"image_error_placeholder")
+
         return h.hexdigest()
 
     @classmethod
     def _is_valid_host(cls, host: str) -> bool:
         """Check if the host is a valid and safe address."""
-        # List of allowed hosts (localhost variations and private IP ranges)
         allowed_hosts = ["localhost", "127.0.0.1", "::1"]
-        # Check if it's an allowed host
         if host in allowed_hosts:
             return True
-        # Simple regex for private IP addresses (10.x.x.x, 192.168.x.x, 172.16-31.x.x)
-        import re
         private_ip_pattern = re.compile(r"^(10\.\d{1,3}\.\d{1,3}\.\d{1,3})|" \
-                                     r"(192\.168\.\d{1,3}\.\d{1,3})|" \
-                                     r"(172\.(1[6-9]|2[0-9]|3[0-1])\.\d{1,3}\.\d{1,3})$")
+                                        r"(192\.168\.\d{1,3}\.\d{1,3})|" \
+                                        r"(172\.(1[6-9]|2[0-9]|3[0-1])\.\d{1,3}\.\d{1,3})$")
         return bool(private_ip_pattern.match(host))
 
     @classmethod
@@ -154,44 +158,82 @@ class LMStudioBridgeNode(io.ComfyNode):
 
     @classmethod
     def execute(cls, prompt, system_prompt, host, port, max_output_tokens, temperature,
-                image=None, model_key="", api_token="",
+                images=None, model_key="", reasoning="off", api_token="",
                 debug=False, timeout_seconds=300) -> io.NodeOutput:
+
+        if images is not None:
+            if isinstance(images, torch.Tensor):
+                image_list = [images[i] for i in range(images.shape[0])]
+            elif isinstance(images, list):
+                image_list = images
+            else:
+                image_list = [images]
+        else:
+            image_list = []
+
         debug = bool(debug)
 
         # Determine which model to use
-        effective_model, error = cls._determine_model(host, port, model_key, debug)
+        effective_model, error = cls._determine_model(host, port, model_key, debug, api_token)
+
         if error:
             print(f"[LM Studio Bridge] {error}")
-            return io.NodeOutput(error)
+            # Return an empty string for reasoning, the error message as the main message,
+            # and a PreviewText UI element. This ensures the error is displayed in the Message output field.
+            return io.NodeOutput("", error, ui=ui.PreviewText(error, cls=cls))
 
         # If the model was auto-detected (model_key was empty), update the model_key output to show the used model
         if not model_key and effective_model:
             model_key = effective_model
+
+        # Query model capabilities to check for reasoning support
+        model_capabilities, error = cls._get_model_capabilities(host, port, effective_model, api_token, debug)
+        if error:
+            print(f"[LM Studio Bridge] {error}")
+            # Proceed without reasoning, as the main generation might still work
 
         if debug:
             print(f"[LM Studio Bridge] Starting generation")
             print(f"[LM Studio Bridge] Model: {effective_model}")
             print(f"[LM Studio Bridge] Server: {host}:{port}")
             print(f"[LM Studio Bridge] Max tokens: {max_output_tokens}, Temperature: {temperature}")
-            print(f"[LM Studio Bridge] Image provided: {image is not None}")
+            print(f"[LM Studio Bridge] Images provided: {len(image_list)}")
 
-        # Process image if present
-        img_b64, img_mime = cls._process_image(image, debug)
-        if img_b64 is None and img_mime is None and image is not None:
-            # An error occurred during image processing, the error message was already printed
-            return io.NodeOutput("Image processing failed")
+        # Process images if present
+        processed_images = []
+        for img in image_list:
+            img_b64, img_mime = cls._process_image(img, debug)
+            if img_b64 is None or img_mime is None:
+                # An error occurred during image processing, the error message was already printed
+                return io.NodeOutput("", "Image processing failed", ui=ui.PreviewText("Image processing failed", cls=cls))
+            processed_images.append((img_b64, img_mime))
+
+        # Prepare input for LM Studio API
+        input_data = [{"type": "text", "content": prompt}]
+
+        # Add all processed images to the input
+        for img_b64, img_mime in processed_images:
+            input_data.append({
+                "type": "image",
+                "data_url": f"data:{img_mime};base64,{img_b64}"
+            })
 
         # Prepare payload for LM Studio API
         payload = {
             "model": effective_model,
-            "input": prompt if not img_b64 else [
-                {"type": "text", "content": prompt},
-                {"type": "image", "data_url": f"data:{img_mime};base64,{img_b64}"}
-            ],
+            "input": input_data,
             "system_prompt": system_prompt,
             "max_output_tokens": max_output_tokens,
             "temperature": temperature
         }
+
+        # Only add the reasoning parameter if the model supports it
+        if model_capabilities and model_capabilities.get("reasoning", False):
+            payload["reasoning"] = reasoning
+            if debug:
+                print(f"[LM Studio Bridge] Model supports reasoning. Sending parameter: {reasoning}")
+        elif debug:
+            print(f"[LM Studio Bridge] Model does not support reasoning. Parameter will not be sent.")
 
         base_url = f"http://{host}:{port}"
         url = urllib.parse.urljoin(base_url, LMSTUDIO_API_CHAT_ENDPOINT)
@@ -202,9 +244,12 @@ class LMStudioBridgeNode(io.ComfyNode):
             headers["Authorization"] = f"Bearer {api_token}"
 
         if debug:
-            # Truncate image data for logging
-            debug_payload = payload.copy()
-            # Mask sensitive data in debug logs
+            # Create a deep copy of the payload to avoid mutating the original data
+            # This is necessary because we will be modifying the copy (truncating strings) for logging.
+            # A shallow copy would still reference the original mutable objects (like lists and dicts).
+            debug_payload = copy.deepcopy(payload)
+            # Truncate text and image data for logging to prevent console spam
+            # This prevents enormous base64-encoded image strings from flooding the debug logs.
             if 'input' in debug_payload:
                 if isinstance(debug_payload['input'], list):
                     for item in debug_payload['input']:
@@ -212,6 +257,10 @@ class LMStudioBridgeNode(io.ComfyNode):
                             content = item.get('content', '')
                             if len(content) > 100:
                                 item['content'] = content[:50] + '...[TRUNCATED]...' + content[-50:]
+                        elif isinstance(item, dict) and item.get('type') == 'image':
+                            data_url = item.get('data_url', '')
+                            if len(data_url) > 100:
+                                item['data_url'] = data_url[:50] + '...[TRUNCATED]...' + data_url[-50:]
             else:
                 # This is a string, can be truncated if desired
                 if isinstance(debug_payload['input'], str) and len(debug_payload['input']) > 100:
@@ -223,37 +272,53 @@ class LMStudioBridgeNode(io.ComfyNode):
         data, error = cls._send_request(url, payload, headers, timeout_seconds, debug)
         if error:
             print(f"[LM Studio Bridge] {error}")
-            return io.NodeOutput(error)
+            # Return an empty string for reasoning, the error message as the main message,
+            # and a PreviewText UI element. This ensures the error is displayed in the Message output field.
+            return io.NodeOutput("", error, ui=ui.PreviewText(error, cls=cls))
 
-        # Extract generated text
-        generated_text = ""
+        # Extract generated text and reasoning
+        message_output = ""
+        reasoning_output = ""
         if "output" in data:
             for item in data["output"]:
                 if item.get("type") == "message":
-                    generated_text += item.get("content", "")
+                    message_output += item.get("content", "")
+                elif item.get("type") == "reasoning":
+                    reasoning_output += item.get("content", "")
         else:
-            generated_text = "Unexpected response format from server."
+            message_output = "Unexpected response format from server."
 
-        if not generated_text:
-            generated_text = "No content generated."
+        if not message_output:
+            message_output = "No content generated."
 
-        # Удаление лишних пробелов и абзацев в начале и в конце
-        generated_text = generated_text.strip()
+        # Strip leading and trailing whitespace and newlines from the outputs
+        message_output = message_output.strip()
+        reasoning_output = reasoning_output.strip()
 
         if debug:
-            preview = generated_text[:200] + "..." if len(generated_text) > 200 else generated_text
-            print(f"[LM Studio Bridge] Generated text: {preview}")
+            preview_text = message_output[:200] + "..." if len(message_output) > 200 else message_output
+            preview_reasoning = reasoning_output[:200] + "..." if len(reasoning_output) > 200 else reasoning_output
+            print(f"[LM Studio Bridge] Generated text: {preview_text}")
+            print(f"[LM Studio Bridge] Reasoning output: {preview_reasoning}")
 
         return io.NodeOutput(
-            generated_text,
-            ui=ui.PreviewText(generated_text, cls=cls)
+            reasoning_output,
+            message_output,
+            ui=ui.PreviewText(message_output, cls=cls)
         )
 
-    MAX_IMAGE_DIMENSION = 1536  # Adjust based on your model's capabilities
+    MAX_IMAGE_DIMENSION = 2048  # Adjust based on your model's capabilities
 
     @classmethod
     def _resize_image_if_needed(cls, pil_image):
-        """Resize image if it exceeds max dimension while maintaining aspect ratio."""
+        """
+        Resize an image if its largest dimension exceeds MAX_IMAGE_DIMENSION.
+        The aspect ratio is preserved.
+        Args:
+            pil_image (PIL.Image.Image): The input image.
+        Returns:
+            PIL.Image.Image: The resized image, or the original if no resize was needed.
+        """
         width, height = pil_image.size
         if max(width, height) > cls.MAX_IMAGE_DIMENSION:
             ratio = cls.MAX_IMAGE_DIMENSION / max(width, height)
@@ -273,8 +338,13 @@ class LMStudioBridgeNode(io.ComfyNode):
     @classmethod
     def _encode_image(cls, image_tensor):
         """
-        Convert ComfyUI image tensor to base64 PNG with optimizations.
-        Returns (base64_string, mime_type).
+        Convert a ComfyUI image tensor to a base64-encoded PNG string with optimizations.
+        This method handles the conversion from a float32 tensor in [0,1] to a uint8 PIL image,
+        resizes large images, removes unused alpha channels, and saves with PNG compression.
+        Args:
+            image_tensor (torch.Tensor): A (H, W, C) float32 tensor in [0,1] range.
+        Returns:
+            tuple[str, str]: A tuple containing the base64-encoded PNG string and the MIME type ('image/png').
         """
         # 1. Efficient Tensor to Numpy conversion
         # Ensure contiguous memory layout for PIL
@@ -318,11 +388,62 @@ class LMStudioBridgeNode(io.ComfyNode):
         return img_b64, mime
 
     @classmethod
-    def _determine_model(cls, host, port, model_key, debug):
+    def _get_model_capabilities(cls, host, port, model_key, api_token, debug):
+        """
+        Query the LM Studio server for the capabilities of a specific model.
+        This is used to check if the model supports features like reasoning.
+        The api_token parameter is used to authenticate the request.
+        Args:
+            host (str): The server host.
+            port (int): The server port.
+            model_key (str): The unique identifier of the model.
+            api_token (str): The API token for authentication.
+            debug (bool): Whether to print debug messages.
+        Returns:
+            tuple[dict, str | None]: A tuple containing the capabilities dictionary and an error message (or None on success).
+        """
+        base_url = f"http://{host}:{port}"
+        url = urllib.parse.urljoin(base_url, MODELS_ENDPOINT)
+
+        headers = {}
+        if api_token:
+            headers["Authorization"] = f"Bearer {api_token}"
+
+        try:
+            if debug:
+                print(f"[LM Studio Bridge] Querying model capabilities for {model_key} from {url}")
+            resp = _http_session.get(url, headers=headers, timeout=(5, 5))
+            resp.raise_for_status()
+            data = resp.json()
+            models = data.get("models", [])
+
+            # Find the model by its key
+            for model in models:
+                if model.get("key") == model_key:
+                    # Return the reasoning capability flag
+                    capabilities = model.get("capabilities", {})
+                    reasoning_supported = "reasoning" in capabilities
+                    if debug:
+                        print(f"[LM Studio Bridge] Model {model_key} reasoning support: {reasoning_supported}")
+                    return capabilities, None
+
+            # Model key not found in the list
+            return None, f"Error: Model '{model_key}' not found in the list of available models."
+
+        except requests.exceptions.ConnectionError:
+            return None, f"Error: Cannot connect to the LM Studio server at {host}:{port}. Ensure LM Studio is running and the server is enabled."
+        except requests.exceptions.Timeout:
+            return None, "Error: The LM Studio server did not respond to the model list request within 5 seconds."
+        except requests.exceptions.RequestException as e:
+            return None, f"Error when requesting the model list: {str(e)}"
+
+    @classmethod
+    def _determine_model(cls, host, port, model_key, debug, api_token=""):
         """
         Determines the model ID to use.
         If model_key is provided, returns it.
         Otherwise queries the server for the list of loaded models and returns the first one.
+        The api_token parameter is used to authenticate the request to the LM Studio server.
         Returns a tuple (model_id, error_message). error_message is None on success.
         """
 
@@ -330,14 +451,19 @@ class LMStudioBridgeNode(io.ComfyNode):
         if model_key:
             return model_key, None
 
-        # Автоматическое определение модели (запрос всегда выполняется при пустом model_key)
+        # Automatically determine the model by querying the server (request is always made when model_key is empty)
+        # The api_token is passed through from the execute method to authorize this request.
         base_url = f"http://{host}:{port}"
         url = urllib.parse.urljoin(base_url, MODELS_ENDPOINT)
+
+        headers = {}
+        if api_token:
+            headers["Authorization"] = f"Bearer {api_token}"
 
         try:
             if debug:
                 print(f"[LM Studio Bridge] Auto-detecting loaded model from {url}")
-            resp = _http_session.get(url, timeout=(5, 5))
+            resp = _http_session.get(url, headers=headers, timeout=(5, 5))
             resp.raise_for_status()
             data = resp.json()
             models = data.get("models", [])
@@ -356,7 +482,7 @@ class LMStudioBridgeNode(io.ComfyNode):
             else:
                 model_id = loaded_models[0]
                 if debug:
-                    print(f"[LM Studio Bridge] Найдена загруженная модель: {model_id}")
+                    print(f"[LM Studio Bridge] Found loaded model: {model_id}")
                 return model_id, None
 
         except requests.exceptions.ConnectionError:

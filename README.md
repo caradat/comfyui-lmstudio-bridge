@@ -67,12 +67,14 @@
 | `temperature` | `FLOAT` | `0.6` (0.0–2.0, step 0.1) | Randomness – lower = more deterministic. |
 | `image` | `IMAGE` (optional) | – | Image input for vision models. |
 | `model_key` | `STRING` (optional) | `""` | Specific model ID. If empty, the first **loaded** model from LM Studio is used automatically. |
+| `reasoning` | `COMBO` (advanced) | `"off"` | Level of model reasoning (off, low, medium, high, on). Only sent if the model supports it. |
 | `api_token` | `STRING` (optional) | `""` | API token for authentication if enabled in LM Studio. |
 | `debug` | `BOOLEAN` | `False` | Enable verbose logging in the ComfyUI console. |
 | `timeout_seconds` | `INT` | `300` (10–3600) | Request timeout. |
 
 **Output:**
 - `Generated Text` (`STRING`) – the model’s response.
+- `Reasoning Output` (`STRING`, advanced) – the model’s internal reasoning steps, if available.
 
 > **Note on `IS_CHANGED`:** The node includes a hash of all inputs (including image data when present). This ensures that ComfyUI re‑executes the node whenever any parameter or the uploaded image changes.
 

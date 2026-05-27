@@ -14,7 +14,7 @@ Repository = "https://github.com/caradat/comfyui-lmstudio-bridge"
 #  Used by Comfy Registry https://comfyregistry.org
 
 [tool.comfy]
-PublisherId = "expo"
+PublisherId = "caradat"
 DisplayName = "comfyui-lmstudio-bridge"
 Icon = "https://uuhwiahvfvrzsenphewc.supabase.co/storage/v1/object/public/phormulate-media-bucket/lmstudio-comfyui.png"
 
