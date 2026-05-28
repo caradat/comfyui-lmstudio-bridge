@@ -4,7 +4,7 @@ import re
 import urllib.parse
 import copy
 import threading
-
+import time
 import requests
 import numpy as np
 import torch
@@ -15,8 +15,9 @@ from PIL import Image
 import io as system_io
 from comfy_api.latest import ComfyExtension, io, ui
 
-# Thread-local storage for HTTP sessions. Each thread gets its own Session object,
-# ensuring thread safety while maintaining connection reuse (keep-alive) within the same thread.
+# Thread-local storage for HTTP sessions and API response cache.
+# Each thread gets its own Session object and cache dictionary,
+# ensuring thread safety and preventing cross-request contamination.
 _thread_local = threading.local()
 
 def _get_session() -> requests.Session:
@@ -24,6 +25,16 @@ def _get_session() -> requests.Session:
     if not hasattr(_thread_local, 'session'):
         _thread_local.session = requests.Session()
     return _thread_local.session
+
+
+def _get_cache() -> dict:
+    """Return a thread-local cache dictionary for API responses, creating it if necessary."""
+    if not hasattr(_thread_local, 'cache'):
+        _thread_local.cache = {
+            'models': {},  # Cache for /api/v1/models responses
+            'last_fetch_time': {}  # Timestamps for cache invalidation
+        }
+    return _thread_local.cache
 
 # Default server settings
 DEFAULT_HOST = "localhost"
@@ -54,19 +65,64 @@ class LMStudioBridgeNode(io.ComfyNode):
                 io.String.Input("api_token", default="", multiline=False, placeholder="lms-...", advanced=True),
                 io.Boolean.Input("debug", default=False, advanced=True),
                 io.Int.Input("timeout_seconds", default=300, min=10, max=3600, step=1, advanced=True),
+                io.String.Input(
+                    "previous_response_id",
+                    default="",
+                    optional=True,
+                    advanced=True,
+                    tooltip="ID of the previous response to continue a chat. Leave empty for a new chat."
+                ),
             ],
             outputs=[
                 io.String.Output(display_name="Reasoning"),
-                io.String.Output(display_name="Message")
+                io.String.Output(display_name="Message"),
+                io.String.Output(display_name="Response ID")
             ],
         )
 
     @classmethod
     def fingerprint_inputs(cls, **kwargs) -> str:
         h = hashlib.sha256()
-        for key in ["prompt", "system_prompt", "host", "port", "max_output_tokens", "temperature", "model_key", "debug", "timeout_seconds", "api_token"]:
-            h.update(str(kwargs.get(key, "")).encode())
+        debug = kwargs.get("debug", False) # Get debug flag early
 
+        if debug:
+            print(f"[LM Studio Bridge] Calculating fingerprint_inputs...")
+
+        # Normalize string inputs to prevent None/False issues
+        prompt = kwargs.get("prompt", "") or ""
+        system_prompt = kwargs.get("system_prompt", "") or "You are a helpful AI assistant."
+        host = kwargs.get("host", "") or DEFAULT_HOST
+        port = kwargs.get("port", DEFAULT_PORT)
+        model_key = kwargs.get("model_key", "") or ""
+        api_token = str(kwargs.get("api_token", "")) if kwargs.get("api_token") and kwargs.get("api_token") is not False else ""
+        previous_response_id = kwargs.get("previous_response_id", "") or ""
+
+        # Hash scalar inputs in the order they are defined in define_schema, excluding 'images'
+        for key, value in [
+            ("prompt", prompt),
+            ("system_prompt", system_prompt),
+            ("host", host),
+            ("port", str(port)),
+            ("max_output_tokens", str(kwargs.get("max_output_tokens", ""))),
+            ("temperature", str(kwargs.get("temperature", ""))),
+            ("model_key", model_key),
+            ("reasoning", str(kwargs.get("reasoning", ""))),
+            ("api_token", api_token),
+            ("debug", str(kwargs.get("debug", ""))),
+            ("timeout_seconds", str(kwargs.get("timeout_seconds", ""))),
+            ("previous_response_id", previous_response_id)
+        ]:
+            h.update(value.encode())
+            if debug:
+                print(f"[LM Studio Bridge]   Hashing input '{key}': {value}")
+
+        # Hash the model_key deterministically; use "__auto__" if model_key is empty.
+        model_id_for_hash = model_key if model_key else "__auto__"
+        h.update(model_id_for_hash.encode())
+        if debug:
+            print(f"[LM Studio Bridge]   Hashing model_key (or auto): {model_id_for_hash}")
+
+        # Hash image inputs
         images = kwargs.get("images")
         if images is not None:
             if isinstance(images, torch.Tensor):
@@ -76,7 +132,7 @@ class LMStudioBridgeNode(io.ComfyNode):
             else:
                 img_list = [images]
 
-            for img in img_list:
+            for i, img in enumerate(img_list):
                 try:
                     img_np = img.cpu().numpy() if hasattr(img, 'cpu') else np.array(img)
                     if img_np.dtype != np.uint8:
@@ -84,10 +140,18 @@ class LMStudioBridgeNode(io.ComfyNode):
                     if img_np.ndim == 4:
                         img_np = img_np[0]
                     h.update(img_np.tobytes())
-                except Exception:
+                    if debug:
+                        print(f"[LM Studio Bridge]   Hashing image {i} (shape: {img_np.shape}, size: {img_np.nbytes} bytes)")
+                except Exception as e:
                     h.update(b"image_error_placeholder")
+                    if debug:
+                        print(f"[LM Studio Bridge]   Image {i} hashing failed, using placeholder: {str(e)}")
 
-        return h.hexdigest()
+        fingerprint = h.hexdigest()
+        if debug:
+            print(f"[LM Studio Bridge]   Final fingerprint: {fingerprint}")
+
+        return fingerprint
 
     @classmethod
     def _is_valid_host(cls, host: str) -> bool:
@@ -166,7 +230,14 @@ class LMStudioBridgeNode(io.ComfyNode):
     @classmethod
     def execute(cls, prompt, system_prompt, host, port, max_output_tokens, temperature,
                 images=None, model_key="", reasoning="off", api_token="",
-                debug=False, timeout_seconds=300) -> io.NodeOutput:
+                debug=False, timeout_seconds=300, previous_response_id="") -> io.NodeOutput:
+
+        # Normalize string inputs to prevent None/False issues
+        prompt = prompt or ""
+        system_prompt = system_prompt or "You are a helpful AI assistant."
+        host = host or DEFAULT_HOST
+        api_token = str(api_token) if api_token and api_token is not False else ""
+        previous_response_id = previous_response_id or ""
 
         if images is not None:
             if isinstance(images, torch.Tensor):
@@ -181,19 +252,24 @@ class LMStudioBridgeNode(io.ComfyNode):
         debug = bool(debug)
 
         # Determine which model to use
-        effective_model, error = cls._determine_model(host, port, model_key, debug, api_token)
-
-        if error:
-            print(f"[LM Studio Bridge] {error}")
-            # Return an empty string for reasoning, the error message as the main message,
-            # and a PreviewText UI element. This ensures the error is displayed in the Message output field.
-            return io.NodeOutput("", error, ui=ui.PreviewText(error, cls=cls))
+        # If model_key is provided, use it directly.
+        if model_key:
+            effective_model = model_key
+        else:
+            # Only if model_key is empty, perform the HTTP request to auto-detect the model.
+            effective_model, error = cls._get_effective_model(host, port, model_key, api_token, debug)
+            if error:
+                print(f"[LM Studio Bridge] {error}")
+                # Return an empty string for reasoning, the error message as the main message,
+                # and a PreviewText UI element. This ensures the error is displayed in the Message output field.
+                return io.NodeOutput("", error, ui=ui.PreviewText(error, cls=cls))
 
         # If the model was auto-detected (model_key was empty), update the model_key output to show the used model
         if not model_key and effective_model:
             model_key = effective_model
 
-        # Query model capabilities to check for reasoning support
+        # Query model capabilities to check for reasoning support.
+        # The models list is fetched from the cache, preventing duplicate HTTP requests.
         model_capabilities, error = cls._get_model_capabilities(host, port, effective_model, api_token, debug)
         if error:
             print(f"[LM Studio Bridge] {error}")
@@ -205,6 +281,7 @@ class LMStudioBridgeNode(io.ComfyNode):
             print(f"[LM Studio Bridge] Server: {host}:{port}")
             print(f"[LM Studio Bridge] Max tokens: {max_output_tokens}, Temperature: {temperature}")
             print(f"[LM Studio Bridge] Images provided: {len(image_list)}")
+            print(f"[LM Studio Bridge] Executing. The input fingerprint has changed, forcing a re-execution.")
 
         # Process images if present
         processed_images = []
@@ -233,6 +310,13 @@ class LMStudioBridgeNode(io.ComfyNode):
             "max_output_tokens": max_output_tokens,
             "temperature": temperature
         }
+
+        # Conditionally include previous_response_id and set store
+        if previous_response_id.startswith("resp_"):
+            payload["previous_response_id"] = previous_response_id
+            payload["store"] = True  # Continue and store the chat
+        else:
+            payload["store"] = False  # New chat, do not store
 
         # Only add the reasoning parameter if the model supports it
         if model_capabilities and model_capabilities.get("reasoning", False):
@@ -308,10 +392,13 @@ class LMStudioBridgeNode(io.ComfyNode):
             print(f"[LM Studio Bridge] Generated text: {preview_text}")
             print(f"[LM Studio Bridge] Reasoning output: {preview_reasoning}")
 
+        response_id = data.get("response_id", "")
+
         return io.NodeOutput(
             reasoning_output,
             message_output,
-            ui=ui.PreviewText(message_output, cls=cls)
+            response_id,
+            ui=ui.PreviewText(f"Message:\n{message_output}\n\nReasoning:\n{reasoning_output}\n\nResponse ID: {response_id}", cls=cls)
         )
 
     MAX_IMAGE_DIMENSION = 2048  # Adjust based on your model's capabilities
@@ -355,8 +442,11 @@ class LMStudioBridgeNode(io.ComfyNode):
         """
         # 1. Efficient Tensor to Numpy conversion
         # Ensure contiguous memory layout for PIL
-        img_array = np.clip(image_tensor, 0, 1)
-        img_array = (img_array * 255).astype(np.uint8)
+        if image_tensor.dtype == np.uint8:
+            img_array = image_tensor
+        else:
+            img_array = np.clip(image_tensor, 0, 1)
+            img_array = (img_array * 255).astype(np.uint8)
 
         # 2. Create PIL Image
         if img_array.shape[-1] == 4:
@@ -395,7 +485,103 @@ class LMStudioBridgeNode(io.ComfyNode):
         return img_b64, mime
 
     @classmethod
-    def _get_model_capabilities(cls, host, port, model_key, api_token, debug):
+    def _fetch_models_list(cls, host, port, api_token, debug):
+        """
+        Fetch the list of available models from the LM Studio server with caching.
+        This method uses a thread-local cache to store the response, preventing duplicate
+        HTTP requests within the same execution cycle.
+        Args:
+            host (str): The server host.
+            port (int): The server port.
+            api_token (str): The API token for authentication.
+            debug (bool): Whether to print debug messages.
+        Returns:
+            tuple[list, str | None]: A tuple containing the list of models and an error message (or None on success).
+        """
+        # Create a cache key from the request parameters
+        cache_key = f"{host}:{port}:{api_token}"
+        cache = _get_cache()
+
+        # Check if we have a cached response and it's still valid (60 seconds TTL)
+        current_time = time.time()
+        if (cache_key in cache['models'] and 
+            cache_key in cache['last_fetch_time'] and
+            current_time - cache['last_fetch_time'][cache_key] < 60):
+            
+            if debug:
+                print(f"[LM Studio Bridge] Using cached models list for {cache_key}")
+            return cache['models'][cache_key], None
+
+        # Cache is missing or stale, perform the HTTP request
+        base_url = f"http://{host}:{port}"
+        url = urllib.parse.urljoin(base_url, MODELS_ENDPOINT)
+        headers = {}
+        if api_token:
+            headers["Authorization"] = f"Bearer {api_token}"
+
+        try:
+            if debug:
+                print(f"[LM Studio Bridge] Fetching models list from {url}")
+            resp = _get_session().get(url, headers=headers, timeout=(5, 5))
+            resp.raise_for_status()
+            data = resp.json()
+            models = data.get("models", [])
+            
+            # Cache the successful response
+            cache['models'][cache_key] = models
+            cache['last_fetch_time'][cache_key] = current_time
+            
+            return models, None
+            
+        except requests.exceptions.ConnectionError:
+            return None, f"Error: Cannot connect to the LM Studio server at {host}:{port}. Ensure LM Studio is running and the server is enabled."
+        except requests.exceptions.Timeout:
+            return None, "Error: The LM Studio server did not respond to the model list request within 5 seconds."
+        except requests.exceptions.RequestException as e:
+            return None, f"Error when requesting the model list: {str(e)}"
+
+    @classmethod
+    def _get_effective_model(cls, host, port, model_key, api_token, debug):
+        """
+        Determines the effective model ID to use.
+        This method is only called when model_key is empty to auto-detect the model.
+        It queries the server for the list of loaded models and returns the first one.
+        Args:
+            host (str): The server host.
+            port (int): The server port.
+            model_key (str): The unique identifier of the model (expected to be empty).
+            api_token (str): The API token for authentication.
+            debug (bool): Whether to print debug messages.
+        Returns:
+            tuple[str, str | None]: A tuple containing the model_id and an error message (or None on success).
+        """
+        # This method is only called when model_key is empty
+
+        # Automatically determine the model by querying the server (request is always made when model_key is empty)
+        # The api_token is passed through from the execute method to authorize this request.
+        models_list, error = cls._fetch_models_list(host, port, api_token, debug)
+        if error:
+            return None, error
+
+        if not models_list:
+            return None, ("Error: The LM Studio server is accessible, but no models are known. "
+                          "Load a model in LM Studio and try again.")
+
+        loaded_models = [model.get("key") for model in models_list if isinstance(model, dict) and model.get("loaded_instances")]
+        if len(loaded_models) == 0:
+            return None, ("Error: No models are currently loaded in LM Studio. "
+                          "Load a model in LM Studio and try again.")
+        elif len(loaded_models) > 1:
+            return None, ("Error: Multiple models are loaded in LM Studio. "
+                          "Please specify the model_key explicitly to avoid ambiguity.")
+        else:
+            model_id = loaded_models[0]
+            if debug:
+                print(f"[LM Studio Bridge] Found loaded model: {model_id}")
+            return model_id, None
+
+    @classmethod
+    def _get_model_capabilities(cls, host, port, model_key, api_token, debug, models_list=None):
         """
         Query the LM Studio server for the capabilities of a specific model.
         This is used to check if the model supports features like reasoning.
@@ -406,99 +592,45 @@ class LMStudioBridgeNode(io.ComfyNode):
             model_key (str): The unique identifier of the model.
             api_token (str): The API token for authentication.
             debug (bool): Whether to print debug messages.
+            models_list (list, optional): A pre-fetched list of models. If not provided, the method will fetch it.
         Returns:
             tuple[dict, str | None]: A tuple containing the capabilities dictionary and an error message (or None on success).
         """
-        base_url = f"http://{host}:{port}"
-        url = urllib.parse.urljoin(base_url, MODELS_ENDPOINT)
+        if models_list is None:
+            models_list, error = cls._fetch_models_list(host, port, api_token, debug)
+            if error:
+                return None, error
 
-        headers = {}
-        if api_token:
-            headers["Authorization"] = f"Bearer {api_token}"
+        # Find the model by its key
+        for model in models_list:
+            if model.get("key") == model_key:
+                # Return the reasoning capability flag
+                capabilities = model.get("capabilities", {})
+                reasoning_supported = "reasoning" in capabilities
+                if debug:
+                    print(f"[LM Studio Bridge] Model {model_key} reasoning support: {reasoning_supported}")
+                return capabilities, None
 
-        try:
-            if debug:
-                print(f"[LM Studio Bridge] Querying model capabilities for {model_key} from {url}")
-            resp = _get_session().get(url, headers=headers, timeout=(5, 5))
-            resp.raise_for_status()
-            data = resp.json()
-            models = data.get("models", [])
-
-            # Find the model by its key
-            for model in models:
-                if model.get("key") == model_key:
-                    # Return the reasoning capability flag
-                    capabilities = model.get("capabilities", {})
-                    reasoning_supported = "reasoning" in capabilities
-                    if debug:
-                        print(f"[LM Studio Bridge] Model {model_key} reasoning support: {reasoning_supported}")
-                    return capabilities, None
-
-            # Model key not found in the list
-            return None, f"Error: Model '{model_key}' not found in the list of available models."
-
-        except requests.exceptions.ConnectionError:
-            return None, f"Error: Cannot connect to the LM Studio server at {host}:{port}. Ensure LM Studio is running and the server is enabled."
-        except requests.exceptions.Timeout:
-            return None, "Error: The LM Studio server did not respond to the model list request within 5 seconds."
-        except requests.exceptions.RequestException as e:
-            return None, f"Error when requesting the model list: {str(e)}"
+        # Model key not found in the list
+        return None, f"Error: Model '{model_key}' not found in the list of available models."
 
     @classmethod
-    def _determine_model(cls, host, port, model_key, debug, api_token=""):
+    def _determine_model(cls, host, port, model_key, debug, api_token="", models_list=None):
         """
         Determines the model ID to use.
-        If model_key is provided, returns it.
-        Otherwise queries the server for the list of loaded models and returns the first one.
-        The api_token parameter is used to authenticate the request to the LM Studio server.
-        Returns a tuple (model_id, error_message). error_message is None on success.
+        This is a thin wrapper around _get_effective_model for backward compatibility.
+        Args:
+            host (str): The server host.
+            port (int): The server port.
+            model_key (str): The unique identifier of the model.
+            debug (bool): Whether to print debug messages.
+            api_token (str): The API token for authentication.
+            models_list (list, optional): This parameter is ignored. Use _get_effective_model for the actual logic.
+        Returns:
+            tuple[str, str | None]: A tuple containing the model_id and an error message (or None on success).
         """
-
-        # If the model is explicitly specified, do not use the cache
-        if model_key:
-            return model_key, None
-
-        # Automatically determine the model by querying the server (request is always made when model_key is empty)
-        # The api_token is passed through from the execute method to authorize this request.
-        base_url = f"http://{host}:{port}"
-        url = urllib.parse.urljoin(base_url, MODELS_ENDPOINT)
-
-        headers = {}
-        if api_token:
-            headers["Authorization"] = f"Bearer {api_token}"
-
-        try:
-            if debug:
-                print(f"[LM Studio Bridge] Auto-detecting loaded model from {url}")
-            resp = _get_session().get(url, headers=headers, timeout=(5, 5))
-            resp.raise_for_status()
-            data = resp.json()
-            models = data.get("models", [])
-
-            if not models:
-                return None, ("Error: The LM Studio server is accessible, but no models are known. "
-                              "Load a model in LM Studio and try again.")
-
-            loaded_models = [model.get("key") for model in models if isinstance(model, dict) and model.get("loaded_instances")]
-            if len(loaded_models) == 0:
-                return None, ("Error: No models are currently loaded in LM Studio. "
-                              "Load a model in LM Studio and try again.")
-            elif len(loaded_models) > 1:
-                return None, ("Error: Multiple models are loaded in LM Studio. "
-                              "Please specify the model_key explicitly to avoid ambiguity.")
-            else:
-                model_id = loaded_models[0]
-                if debug:
-                    print(f"[LM Studio Bridge] Found loaded model: {model_id}")
-                return model_id, None
-
-        except requests.exceptions.ConnectionError:
-            return None, (f"Error: Cannot connect to the LM Studio server at {host}:{port}. "
-                          "Ensure LM Studio is running and the server is enabled.")
-        except requests.exceptions.Timeout:
-            return None, "Error: The LM Studio server did not respond to the model list request within 5 seconds."
-        except requests.exceptions.RequestException as e:
-            return None, f"Error when requesting the model list: {str(e)}"
+        # This method is deprecated. Use _get_effective_model instead.
+        return cls._get_effective_model(host, port, model_key, api_token, debug)
 
 class LMStudioBridgeExtension(ComfyExtension):
     async def get_node_list(self) -> list[type[io.ComfyNode]]:
