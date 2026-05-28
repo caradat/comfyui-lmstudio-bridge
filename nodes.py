@@ -3,6 +3,7 @@ import hashlib
 import re
 import urllib.parse
 import copy
+import threading
 
 import requests
 import numpy as np
@@ -14,9 +15,15 @@ from PIL import Image
 import io as system_io
 from comfy_api.latest import ComfyExtension, io, ui
 
-# Global session for keep-alive support
-# WARNING: This is a global object and is not thread-safe. In a multi-threaded environment, it should be replaced with a threading.local() instance.
-_http_session = requests.Session()
+# Thread-local storage for HTTP sessions. Each thread gets its own Session object,
+# ensuring thread safety while maintaining connection reuse (keep-alive) within the same thread.
+_thread_local = threading.local()
+
+def _get_session() -> requests.Session:
+    """Return a thread-local requests.Session, creating it if necessary."""
+    if not hasattr(_thread_local, 'session'):
+        _thread_local.session = requests.Session()
+    return _thread_local.session
 
 # Default server settings
 DEFAULT_HOST = "localhost"
@@ -57,7 +64,7 @@ class LMStudioBridgeNode(io.ComfyNode):
     @classmethod
     def fingerprint_inputs(cls, **kwargs) -> str:
         h = hashlib.sha256()
-        for key in ["prompt", "system_prompt", "host", "port", "max_output_tokens", "temperature", "model_key", "debug", "timeout_seconds"]:
+        for key in ["prompt", "system_prompt", "host", "port", "max_output_tokens", "temperature", "model_key", "debug", "timeout_seconds", "api_token"]:
             h.update(str(kwargs.get(key, "")).encode())
 
         images = kwargs.get("images")
@@ -136,7 +143,7 @@ class LMStudioBridgeNode(io.ComfyNode):
             print(f"[LM Studio Bridge] Sending request to {url}")
 
         try:
-            response = _http_session.post(url, json=payload, headers=headers, timeout=(timeout_seconds, timeout_seconds))
+            response = _get_session().post(url, json=payload, headers=headers, timeout=(timeout_seconds, timeout_seconds))
 
             if debug:
                 print(f"[LM Studio Bridge] Response status: {response.status_code}")
@@ -412,7 +419,7 @@ class LMStudioBridgeNode(io.ComfyNode):
         try:
             if debug:
                 print(f"[LM Studio Bridge] Querying model capabilities for {model_key} from {url}")
-            resp = _http_session.get(url, headers=headers, timeout=(5, 5))
+            resp = _get_session().get(url, headers=headers, timeout=(5, 5))
             resp.raise_for_status()
             data = resp.json()
             models = data.get("models", [])
@@ -463,7 +470,7 @@ class LMStudioBridgeNode(io.ComfyNode):
         try:
             if debug:
                 print(f"[LM Studio Bridge] Auto-detecting loaded model from {url}")
-            resp = _http_session.get(url, headers=headers, timeout=(5, 5))
+            resp = _get_session().get(url, headers=headers, timeout=(5, 5))
             resp.raise_for_status()
             data = resp.json()
             models = data.get("models", [])
