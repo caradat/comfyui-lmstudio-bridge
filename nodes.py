@@ -55,103 +55,31 @@ class LMStudioBridgeNode(io.ComfyNode):
             inputs=[
                 io.String.Input("prompt", default="Make the image description. Return only a clean detailed prompt:"),
                 io.String.Input("system_prompt", default="You are a helpful AI assistant."),
-                io.String.Input("host", default=DEFAULT_HOST),
-                io.Int.Input("port", default=DEFAULT_PORT, min=1, max=65535),
-                io.Int.Input("max_output_tokens", default=4096, min=1, max=16536),
-                io.Float.Input("temperature", default=0.6, min=0.0, max=2.0, step=0.1),
-                io.Image.Input("images", optional=True),
-                io.String.Input("model_key", default=""),
-                io.Combo.Input("reasoning", options=["off", "low", "medium", "high", "on"], default="off", advanced=True),
-                io.String.Input("api_token", default="", multiline=False, placeholder="lms-...", advanced=True),
-                io.Boolean.Input("debug", default=False, advanced=True),
-                io.Int.Input("timeout_seconds", default=300, min=10, max=3600, step=1, advanced=True),
                 io.String.Input(
                     "previous_response_id",
-                    default="",
+                    default="start_chat",
                     optional=True,
                     advanced=True,
-                    tooltip="ID of the previous response to continue a chat. Leave empty for a new chat."
+                    tooltip="Enter 'start_chat' to begin a new chat, 'resp_...' ID to continue, or leave empty to disable chat context."
                 ),
+                io.Image.Input("images", optional=True),
+                io.String.Input("host", default=DEFAULT_HOST),
+                io.Int.Input("port", default=DEFAULT_PORT, min=1, max=65535),
+                io.Int.Input("max_output_tokens", default=8192, min=1, max=16536),
+                io.Float.Input("temperature", default=0.6, min=0.0, max=2.0, step=0.1),
+                io.String.Input("model_key", default=""),
+                io.Combo.Input("reasoning", options=["off", "on", "low", "medium", "high"], default="off", advanced=True),
+                io.String.Input("api_token", default="", multiline=False, placeholder="lms-...", advanced=True),
+                io.Boolean.Input("debug", default=False, advanced=True),
+                io.Int.Input("timeout_seconds", default=600, min=60, max=3600, step=1, advanced=True),
             ],
             outputs=[
                 io.String.Output(display_name="Reasoning"),
                 io.String.Output(display_name="Message"),
-                io.String.Output(display_name="Response ID")
+                io.String.Output(display_name="Response ID"),
+                io.Image.Output(display_name="Input Image", tooltip="Pass-through the input image for downstream processing")
             ],
         )
-
-    @classmethod
-    def fingerprint_inputs(cls, **kwargs) -> str:
-        h = hashlib.sha256()
-        debug = kwargs.get("debug", False) # Get debug flag early
-
-        if debug:
-            print(f"[LM Studio Bridge] Calculating fingerprint_inputs...")
-
-        # Normalize string inputs to prevent None/False issues
-        prompt = kwargs.get("prompt", "") or ""
-        system_prompt = kwargs.get("system_prompt", "") or "You are a helpful AI assistant."
-        host = kwargs.get("host", "") or DEFAULT_HOST
-        port = kwargs.get("port", DEFAULT_PORT)
-        model_key = kwargs.get("model_key", "") or ""
-        api_token = str(kwargs.get("api_token", "")) if kwargs.get("api_token") and kwargs.get("api_token") is not False else ""
-        previous_response_id = kwargs.get("previous_response_id", "") or ""
-
-        # Hash scalar inputs in the order they are defined in define_schema, excluding 'images'
-        for key, value in [
-            ("prompt", prompt),
-            ("system_prompt", system_prompt),
-            ("host", host),
-            ("port", str(port)),
-            ("max_output_tokens", str(kwargs.get("max_output_tokens", ""))),
-            ("temperature", str(kwargs.get("temperature", ""))),
-            ("model_key", model_key),
-            ("reasoning", str(kwargs.get("reasoning", ""))),
-            ("api_token", api_token),
-            ("debug", str(kwargs.get("debug", ""))),
-            ("timeout_seconds", str(kwargs.get("timeout_seconds", ""))),
-            ("previous_response_id", previous_response_id)
-        ]:
-            h.update(value.encode())
-            if debug:
-                print(f"[LM Studio Bridge]   Hashing input '{key}': {value}")
-
-        # Hash the model_key deterministically; use "__auto__" if model_key is empty.
-        model_id_for_hash = model_key if model_key else "__auto__"
-        h.update(model_id_for_hash.encode())
-        if debug:
-            print(f"[LM Studio Bridge]   Hashing model_key (or auto): {model_id_for_hash}")
-
-        # Hash image inputs
-        images = kwargs.get("images")
-        if images is not None:
-            if isinstance(images, torch.Tensor):
-                img_list = [images[i] for i in range(images.shape[0])]
-            elif isinstance(images, list):
-                img_list = images
-            else:
-                img_list = [images]
-
-            for i, img in enumerate(img_list):
-                try:
-                    img_np = img.cpu().numpy() if hasattr(img, 'cpu') else np.array(img)
-                    if img_np.dtype != np.uint8:
-                        img_np = (np.clip(img_np, 0, 1) * 255).astype(np.uint8)
-                    if img_np.ndim == 4:
-                        img_np = img_np[0]
-                    h.update(img_np.tobytes())
-                    if debug:
-                        print(f"[LM Studio Bridge]   Hashing image {i} (shape: {img_np.shape}, size: {img_np.nbytes} bytes)")
-                except Exception as e:
-                    h.update(b"image_error_placeholder")
-                    if debug:
-                        print(f"[LM Studio Bridge]   Image {i} hashing failed, using placeholder: {str(e)}")
-
-        fingerprint = h.hexdigest()
-        if debug:
-            print(f"[LM Studio Bridge]   Final fingerprint: {fingerprint}")
-
-        return fingerprint
 
     @classmethod
     def _is_valid_host(cls, host: str) -> bool:
@@ -181,26 +109,6 @@ class LMStudioBridgeNode(io.ComfyNode):
         return True
 
     @classmethod
-    def _process_image(cls, image, debug):
-        """Process the input image tensor and return base64 encoded data URL."""
-        if image is None:
-            return None, None
-
-        try:
-            img_np = image.cpu().numpy() if hasattr(image, 'cpu') else np.array(image)
-            if img_np.ndim == 4:
-                img_np = img_np[0]
-
-            img_b64, img_mime = cls._encode_image(img_np)
-            if debug:
-                print(f"[LM Studio Bridge] Image encoded as PNG, base64 length: {len(img_b64)}")
-            return img_b64, img_mime
-        except Exception as e:
-            error_msg = f"Image encoding failed: {str(e)}"
-            print(f"[LM Studio Bridge] Error: {error_msg}")
-            return None, None
-
-    @classmethod
     def _send_request(cls, url, payload, headers, timeout_seconds, debug):
         """Send the HTTP request to LM Studio and return the response data."""
         if debug:
@@ -228,16 +136,16 @@ class LMStudioBridgeNode(io.ComfyNode):
             return None, error_msg
 
     @classmethod
-    def execute(cls, prompt, system_prompt, host, port, max_output_tokens, temperature,
-                images=None, model_key="", reasoning="off", api_token="",
-                debug=False, timeout_seconds=300, previous_response_id="") -> io.NodeOutput:
+    def execute(cls, prompt, system_prompt, previous_response_id="", images=None, host="localhost", port=1234, max_output_tokens=8192, temperature=0.6,
+                model_key="", reasoning="off", api_token="",
+                debug=False, timeout_seconds=300) -> io.NodeOutput:
 
         # Normalize string inputs to prevent None/False issues
-        prompt = prompt or ""
-        system_prompt = system_prompt or "You are a helpful AI assistant."
-        host = host or DEFAULT_HOST
-        api_token = str(api_token) if api_token and api_token is not False else ""
-        previous_response_id = previous_response_id or ""
+        prompt = (prompt or "").strip()
+        system_prompt = (system_prompt or "You are a helpful AI assistant.").strip()
+        previous_response_id = (previous_response_id or "").strip()
+        host = (host or DEFAULT_HOST).strip()
+        api_token = str(api_token).strip() if api_token and api_token is not False else ""
 
         if images is not None:
             if isinstance(images, torch.Tensor):
@@ -281,7 +189,6 @@ class LMStudioBridgeNode(io.ComfyNode):
             print(f"[LM Studio Bridge] Server: {host}:{port}")
             print(f"[LM Studio Bridge] Max tokens: {max_output_tokens}, Temperature: {temperature}")
             print(f"[LM Studio Bridge] Images provided: {len(image_list)}")
-            print(f"[LM Studio Bridge] Executing. The input fingerprint has changed, forcing a re-execution.")
 
         # Process images if present
         processed_images = []
@@ -312,11 +219,17 @@ class LMStudioBridgeNode(io.ComfyNode):
         }
 
         # Conditionally include previous_response_id and set store
-        if previous_response_id.startswith("resp_"):
+        # If previous_response_id is a valid LM Studio response ID, continue the chat
+        if previous_response_id and previous_response_id.startswith("resp_"):
             payload["previous_response_id"] = previous_response_id
-            payload["store"] = True  # Continue and store the chat
+            payload["store"] = True  # Continue existing chat
+        elif previous_response_id == "start_chat":
+            payload["store"] = True  # Start new chat — store it
+            # Do NOT include previous_response_id to signal a new conversation
         else:
-            payload["store"] = False  # New chat, do not store
+            # For any other value (including empty or invalid), disable chat context
+            payload["store"] = False  # Do not store the chat
+            # Do NOT include previous_response_id
 
         # Only add the reasoning parameter if the model supports it
         if model_capabilities and model_capabilities.get("reasoning", False):
@@ -372,34 +285,61 @@ class LMStudioBridgeNode(io.ComfyNode):
         reasoning_output = ""
         if "output" in data:
             for item in data["output"]:
+                if item.get("type") == "reasoning":
+                    reasoning_output += item.get("content", "")
                 if item.get("type") == "message":
                     message_output += item.get("content", "")
-                elif item.get("type") == "reasoning":
-                    reasoning_output += item.get("content", "")
         else:
             message_output = "Unexpected response format from server."
 
+        if not reasoning_output:
+            reasoning_output = "No reasoning generated."
+
         if not message_output:
-            message_output = "No content generated."
+            message_output = "No message generated."
 
         # Strip leading and trailing whitespace and newlines from the outputs
-        message_output = message_output.strip()
         reasoning_output = reasoning_output.strip()
+        message_output = message_output.strip()
 
         if debug:
-            preview_text = message_output[:200] + "..." if len(message_output) > 200 else message_output
             preview_reasoning = reasoning_output[:200] + "..." if len(reasoning_output) > 200 else reasoning_output
-            print(f"[LM Studio Bridge] Generated text: {preview_text}")
+            preview_message = message_output[:200] + "..." if len(message_output) > 200 else message_output
             print(f"[LM Studio Bridge] Reasoning output: {preview_reasoning}")
+            print(f"[LM Studio Bridge] Generated message: {preview_message}")
 
         response_id = data.get("response_id", "")
+        if not response_id and debug:
+            print("[LM Studio Bridge] Warning: API did not return a response_id. Subsequent chat continuation may fail.")
 
+        # Return reasoning, message, response_id, and the input image for bypass
         return io.NodeOutput(
             reasoning_output,
             message_output,
             response_id,
-            ui=ui.PreviewText(f"Message:\n{message_output}\n\nReasoning:\n{reasoning_output}\n\nResponse ID: {response_id}", cls=cls)
+            images,
+            ui=ui.PreviewText(f"Reasoning:\n{reasoning_output}\n\nMessage:\n{message_output}\n\nResponse ID: {response_id}", cls=cls)
         )
+
+    @classmethod
+    def _process_image(cls, image, debug):
+        """Process the input image tensor and return base64 encoded data URL."""
+        if image is None:
+            return None, None
+
+        try:
+            img_np = image.cpu().numpy() if hasattr(image, 'cpu') else np.array(image)
+            if img_np.ndim == 4:
+                img_np = img_np[0]
+
+            img_b64, img_mime = cls._encode_image(img_np)
+            if debug:
+                print(f"[LM Studio Bridge] Image encoded as PNG, base64 length: {len(img_b64)}")
+            return img_b64, img_mime
+        except Exception as e:
+            error_msg = f"Image encoding failed: {str(e)}"
+            print(f"[LM Studio Bridge] Error: {error_msg}")
+            return None, None
 
     MAX_IMAGE_DIMENSION = 2048  # Adjust based on your model's capabilities
 

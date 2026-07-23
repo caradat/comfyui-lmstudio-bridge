@@ -3,9 +3,9 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![ComfyUI](https://img.shields.io/badge/ComfyUI-custom%20node-blue)](https://github.com/comfyanonymous/ComfyUI)
 
-**LM Studio Bridge** is a single, powerful ComfyUI node that connects to [LM Studio](https://lmstudio.ai/)’s native REST API. Run LLMs and vision models locally and use them directly in your image‑generation workflows – for prompt enhancement, image captioning, style analysis, or any text‑to‑text / image‑to‑text task.
+**LM Studio Bridge** is a single, powerful ComfyUI node that connects to [LM Studio](https://lmstudio.ai/)'s native REST API. Run LLMs and vision models locally and use them directly in your image-generation workflows – for prompt enhancement, image captioning, style analysis, or any text-to-text / image-to-text task.
 
-> 🚀 **Key features** – automatic model detection, adaptive image resizing, PNG optimisation, keep‑alive HTTP sessions, and full control over generation parameters.
+> 🚀 **Key features** – automatic model detection, adaptive image resizing, PNG optimisation, keep-alive HTTP sessions, and full control over generation parameters.
 
 ![LM Studio Nodes Workflow](workflow.png)
 
@@ -26,11 +26,11 @@
 3. **Install Python dependencies**  
    Activate your ComfyUI environment (venv/conda) and run:
    ```bash
-   pip install requests Pillow numpy
+   pip install -e .
    ```  
-   (If a `requirements.txt` is present, you can use `pip install -r requirements.txt` instead.)
+   This command will install the package and its dependencies (listed in `pyproject.toml`) in editable mode, which is the standard way for ComfyUI custom nodes.
 
-4. **Restart ComfyUI** – the node will appear under **`ComfyExpo/REST`** as **`LM Studio Bridge`**.
+4. **Restart ComfyUI** – the node will appear under **`caradat`** as **`LM Studio Bridge`**.
 
 ---
 
@@ -38,18 +38,18 @@
 
 ### 1. Prepare LM Studio
 - Download and launch [LM Studio](https://lmstudio.ai/).
-- Load a model (for image‑to‑text, ensure it’s a **vision model**, e.g. qwen35, gemma4, etc.).
+- Load a model (for image-to-text, ensure it’s a **vision model**, e.g. qwen35, gemma4, etc.).
 - Go to the **Developer** tab (`<->`) and **start the server** (default port `1234`).
 - (Optional) Note the `model_key` shown in LM Studio if you want to specify a model manually.
 
 ### 2. Use the Node in ComfyUI
-- **Right‑click** → *Add Node* → search for `LM Studio Bridge`.
+- **Right-click** → *Add Node* → search for `LM Studio Bridge`.
 - Connect:
     - `prompt` (required) – your main text instruction.
     - `image` (optional) – connect an image if you use a vision model.
-    - `model_key` (optional) – leave empty to auto‑detect the loaded model.
+    - `model_key` (optional) – leave empty to auto-detect the loaded model.
 - Set generation parameters (`temperature`, `max_output_tokens`, etc.).
-- Run the workflow – the generated text appears at the `Generated Text` output.
+- Run the workflow – the generated text appears at the `Message` output.
 
 ---
 
@@ -59,24 +59,26 @@
 
 | Input | Type | Default | Description |
 |-------|------|---------|-------------|
-| `prompt` | `STRING` | `"Make the ready-to-use prompt with the image description:"` | Main text prompt. |
+| `prompt` | `STRING` | `"Make the image description. Return only a clean detailed prompt:"` | Main text prompt. |
 | `system_prompt` | `STRING` | `"You are a helpful AI assistant."` | System instruction for the model. |
 | `host` | `STRING` | `"localhost"` | LM Studio server hostname or IP. |
 | `port` | `INT` | `1234` | LM Studio server port. |
-| `max_output_tokens` | `INT` | `2000` (min 1, max 4096) | Maximum tokens in the response. |
+| `max_output_tokens` | `INT` | `4096` (min 1, max 16536) | Maximum tokens in the response. |
 | `temperature` | `FLOAT` | `0.6` (0.0–2.0, step 0.1) | Randomness – lower = more deterministic. |
-| `image` | `IMAGE` (optional) | – | Image input for vision models. |
+| `images` | `IMAGE` (optional) | – | Image input for vision models. Accepts a single image or a batch. |
 | `model_key` | `STRING` (optional) | `""` | Specific model ID. If empty, the first **loaded** model from LM Studio is used automatically. |
 | `reasoning` | `COMBO` (advanced) | `"off"` | Level of model reasoning (off, low, medium, high, on). Only sent if the model supports it. |
 | `api_token` | `STRING` (optional) | `""` | API token for authentication if enabled in LM Studio. |
 | `debug` | `BOOLEAN` | `False` | Enable verbose logging in the ComfyUI console. |
 | `timeout_seconds` | `INT` | `300` (10–3600) | Request timeout. |
+| `previous_response_id` | `STRING` (optional, advanced) | `"start_chat"` | Control chat context: `start_chat` = begin new chat, `resp_...` ID = continue existing chat, empty/invalid = disable chat context. |
 
-**Output:**
-- `Generated Text` (`STRING`) – the model’s response.
-- `Reasoning Output` (`STRING`, advanced) – the model’s internal reasoning steps, if available.
+**Outputs:**
+- `Reasoning` (`STRING`, advanced) – The model’s internal reasoning steps, if available.
+- `Message` (`STRING`) – The model’s main response.
+- `Response ID` (`STRING`, advanced) – The unique ID of this response, used to continue the chat in future nodes.
 
-> **Note on `IS_CHANGED`:** The node includes a hash of all inputs (including image data when present). This ensures that ComfyUI re‑executes the node whenever any parameter or the uploaded image changes.
+> **Note on Caching:** The node uses a `fingerprint_inputs` method to hash all inputs, including image data. This ensures that ComfyUI re-executes the node whenever any parameter or the input image changes.
 
 ---
 
@@ -106,23 +108,23 @@ This makes switching models in LM Studio seamless – no need to update the node
 
 To reduce token usage and network latency (vision models encode images into tokens), the node automatically:
 
-- **Resizes** images if either dimension exceeds **1536 px** (aspect ratio preserved).
+- **Resizes** images if the largest dimension exceeds **2048 px** (aspect ratio preserved).
 - **Converts RGBA → RGB** when the alpha channel is fully opaque.
 - **Saves as PNG** with `optimize=True` and `compress_level=6`.
 
-These steps typically reduce image size by 50‑80% without noticeable quality loss.
+These steps typically reduce image size by 50-80% without noticeable quality loss.
 
 ---
 
 ## 🔁 Persistent HTTP Session
 
-The node uses a single `requests.Session()` for all calls. This enables HTTP keep‑alive and connection reuse, improving performance when the node is executed multiple times in a workflow.
+The node uses a single `requests.Session()` for all calls. This enables HTTP keep-alive and connection reuse, improving performance when the node is executed multiple times in a workflow.
 
 ---
 
 ## 📡 API Format
 
-This node uses LM Studio’s **native REST API** (not the OpenAI‑compatible endpoint).
+This node uses LM Studio’s **native REST API** (not the OpenAI-compatible endpoint).
 - Endpoint: `/api/v1/chat`
 - Payload format (text-only):
   ```json
@@ -151,4 +153,20 @@ Make sure your LM Studio server is using the **native API** (the default when yo
 | Problem | Likely Fix |
 |---------|-------------|
 | `Error: Cannot connect to LM Studio server at host:port` | LM Studio must be **running** and the **server started** (button in the Server tab). |
-| `
+| `Error: No models are currently loaded in LM Studio.` | Load a model in LM Studio's main interface. |
+| `Error: Multiple models are loaded in LM Studio.` | This node requires exactly one model to be loaded for auto-detection. Unload all but one model, or specify the `model_key` explicitly. |
+| `Error: Model '...' not found in the list of available models.` | The specified `model_key` does not match any model in LM Studio. Check the model key in the LM Studio UI. |
+| `Image encoding failed` | The input image tensor is invalid. Ensure the image is properly connected and generated. |
+| `Error: LM Studio server response timed out` | The model is taking too long to respond. Increase the `timeout_seconds` input or use a faster model. |
+
+---
+
+## 🔄 Chat Context Control
+
+The node provides full control over chat context via the `previous_response_id` input:
+
+- **Start a new chat**: Set `previous_response_id` to `start_chat`. A new chat session is created and `store=true` is sent.
+- **Continue an existing chat**: Set `previous_response_id` to a valid `resp_...` ID (from a previous `Response ID` output). The chat continues and `store=true` is sent.
+- **Disable chat context**: Leave `previous_response_id` empty or set it to any invalid value. No chat context is stored (`store=false`).
+
+This design gives users explicit control over statefulness while maintaining compatibility with LM Studio's API.
