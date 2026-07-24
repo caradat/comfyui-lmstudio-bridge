@@ -53,31 +53,37 @@ class LMStudioBridgeNode(io.ComfyNode):
             category="caradat",
             description="Integrates with LM Studio's REST API for local LLM inference.",
             inputs=[
-                io.String.Input("prompt", default="Make the image description. Return only a clean detailed prompt:"),
-                io.String.Input("system_prompt", default="You are a helpful AI assistant."),
+                io.Image.Input("images", optional=True, display_name="Images", tooltip="Input images to include in the request"),
+                io.String.Input("prompt", default="Make the image description. Return only a clean detailed prompt:", display_name="Prompt", tooltip="Text prompt to send to the model"),
+                io.String.Input("system_prompt", default="You are a helpful AI assistant.", display_name="System Prompt", tooltip="System message that sets model behavior"),
                 io.String.Input(
                     "previous_response_id",
                     default="start_chat",
                     optional=True,
                     advanced=True,
+                    display_name="Previous Response ID",
                     tooltip="Enter 'start_chat' to begin a new chat, 'resp_...' ID to continue, or leave empty to disable chat context."
                 ),
-                io.Image.Input("images", optional=True),
-                io.String.Input("host", default=DEFAULT_HOST),
-                io.Int.Input("port", default=DEFAULT_PORT, min=1, max=65535),
-                io.Int.Input("max_output_tokens", default=8192, min=1, max=16536),
-                io.Float.Input("temperature", default=0.6, min=0.0, max=2.0, step=0.1),
-                io.String.Input("model_key", default=""),
-                io.Combo.Input("reasoning", options=["off", "on", "low", "medium", "high"], default="off", advanced=True),
-                io.String.Input("api_token", default="", multiline=False, placeholder="lms-...", advanced=True),
-                io.Boolean.Input("debug", default=False, advanced=True),
-                io.Int.Input("timeout_seconds", default=600, min=60, max=3600, step=1, advanced=True),
+                io.Boolean.Input("bypass", default=False, display_name="Bypass API", tooltip="If enabled, bypass LM Studio API and pass inputs directly to outputs"),
+                io.String.Input("host", default=DEFAULT_HOST, display_name="Host", tooltip="LM Studio server host address"),
+                io.Int.Input("port", default=DEFAULT_PORT, min=1, max=65535, display_name="Port", tooltip="LM Studio server port"),
+                io.Int.Input("timeout_seconds", default=600, min=60, max=3600, step=1, advanced=True, display_name="Timeout", tooltip="Request timeout in seconds"),
+                io.String.Input("api_token", default="", multiline=False, placeholder="lms-...", advanced=True, display_name="API Token", tooltip="Bearer token for authentication"),
+                io.String.Input("model_key", default="", display_name="Model Key", tooltip="Model identifier (leave empty for auto-detect)"),
+                io.Combo.Input("reasoning", options=["off", "on", "low", "medium", "high"], default="off", display_name="Reasoning", tooltip="Reasoning effort level"),
+                io.Float.Input("temperature", default=0.6, min=0.0, max=2.0, step=0.1, display_name="Temperature", tooltip="Controls randomness in generation [0,1]"),
+                io.Float.Input("top_p", default=0.95, min=0.0, max=1.0, step=0.01, advanced=True, display_name="Top P", tooltip="Nucleus sampling minimum cumulative probability [0,1]"),
+                io.Int.Input("top_k", default=40, min=0, max=100, step=1, advanced=True, display_name="Top K", tooltip="Top-k sampling number of candidates"),
+                io.Float.Input("repeat_penalty", default=1.1, min=0.0, max=3.0, step=0.1, advanced=True, display_name="Repeat Penalty", tooltip="Repetition penalty (1.0 = no penalty, >1 reduces repetitions)"),
+                io.Int.Input("max_output_tokens", default=8192, min=1, max=16536, display_name="Max Output Tokens", tooltip="Maximum number of tokens to generate"),
+                io.Int.Input("max_image_dimension", default=2048, min=256, max=4096, step=256, advanced=True, display_name="Max Image Dimension", tooltip="Maximum dimension for input images (larger images will be resized)"),
+                io.Boolean.Input("debug", default=False, advanced=True, display_name="Debug", tooltip="Enable detailed logging"),
             ],
             outputs=[
-                io.String.Output(display_name="Reasoning"),
-                io.String.Output(display_name="Message"),
-                io.String.Output(display_name="Response ID"),
-                io.Image.Output(display_name="Input Image", tooltip="Pass-through the input image for downstream processing")
+                io.Image.Output(display_name="Images", tooltip="Pass-through the input image for downstream processing"),
+                io.String.Output(display_name="Message", tooltip="Generated message from the model"),
+                io.String.Output(display_name="Reasoning", tooltip="Model's reasoning process (if supported)"),
+                io.String.Output(display_name="Response ID", tooltip="ID for continuing the chat conversation")
             ],
         )
 
@@ -136,9 +142,12 @@ class LMStudioBridgeNode(io.ComfyNode):
             return None, error_msg
 
     @classmethod
-    def execute(cls, prompt, system_prompt, previous_response_id="", images=None, host="localhost", port=1234, max_output_tokens=8192, temperature=0.6,
-                model_key="", reasoning="off", api_token="",
-                debug=False, timeout_seconds=300) -> io.NodeOutput:
+    def execute(cls, images=None, prompt="", system_prompt="", previous_response_id="", bypass=False,
+                host="localhost", port=1234, timeout_seconds=600,
+                api_token="", model_key="",
+                reasoning="off", temperature=0.6, top_p=1.0, top_k=40, repeat_penalty=1.1,
+                max_output_tokens=8192, max_image_dimension=2048,
+                debug=False) -> io.NodeOutput:
 
         # Normalize string inputs to prevent None/False issues
         prompt = (prompt or "").strip()
@@ -159,6 +168,18 @@ class LMStudioBridgeNode(io.ComfyNode):
 
         debug = bool(debug)
 
+        # Bypass mode: pass inputs directly to outputs without API call
+        if bypass:
+            if debug:
+                print("[LM Studio Bridge] Bypass mode enabled - passing inputs directly to outputs")
+            return io.NodeOutput(
+                images,
+                prompt,
+                system_prompt,
+                previous_response_id,
+                ui=ui.PreviewText(f"Bypass Mode:\nPrompt: {prompt}\n\nSystem Prompt: {system_prompt}\n\nResponse ID: {previous_response_id}", cls=cls)
+            )
+
         # Determine which model to use
         # If model_key is provided, use it directly.
         if model_key:
@@ -168,9 +189,9 @@ class LMStudioBridgeNode(io.ComfyNode):
             effective_model, error = cls._get_effective_model(host, port, model_key, api_token, debug)
             if error:
                 print(f"[LM Studio Bridge] {error}")
-                # Return an empty string for reasoning, the error message as the main message,
-                # and a PreviewText UI element. This ensures the error is displayed in the Message output field.
-                return io.NodeOutput("", error, ui=ui.PreviewText(error, cls=cls))
+                # Return empty Images, the error message as the reasoning output,
+                # and a PreviewText UI element. This ensures the error is displayed in the Reasoning output field.
+                return io.NodeOutput(images, error, ui=ui.PreviewText(error, cls=cls))
 
         # If the model was auto-detected (model_key was empty), update the model_key output to show the used model
         if not model_key and effective_model:
@@ -193,10 +214,10 @@ class LMStudioBridgeNode(io.ComfyNode):
         # Process images if present
         processed_images = []
         for img in image_list:
-            img_b64, img_mime = cls._process_image(img, debug)
+            img_b64, img_mime = cls._process_image(img, debug, max_image_dimension)
             if img_b64 is None or img_mime is None:
                 # An error occurred during image processing, the error message was already printed
-                return io.NodeOutput("", "Image processing failed", ui=ui.PreviewText("Image processing failed", cls=cls))
+                return io.NodeOutput(images, "Image processing failed", ui=ui.PreviewText("Image processing failed", cls=cls))
             processed_images.append((img_b64, img_mime))
 
         # Prepare input for LM Studio API
@@ -215,7 +236,10 @@ class LMStudioBridgeNode(io.ComfyNode):
             "input": input_data,
             "system_prompt": system_prompt,
             "max_output_tokens": max_output_tokens,
-            "temperature": temperature
+            "temperature": temperature,
+            "top_p": top_p,
+            "top_k": top_k,
+            "repeat_penalty": repeat_penalty
         }
 
         # Conditionally include previous_response_id and set store
@@ -276,9 +300,9 @@ class LMStudioBridgeNode(io.ComfyNode):
         data, error = cls._send_request(url, payload, headers, timeout_seconds, debug)
         if error:
             print(f"[LM Studio Bridge] {error}")
-            # Return an empty string for reasoning, the error message as the main message,
-            # and a PreviewText UI element. This ensures the error is displayed in the Message output field.
-            return io.NodeOutput("", error, ui=ui.PreviewText(error, cls=cls))
+            # Return an empty Images, the error message as the reasoning output,
+            # and a PreviewText UI element. This ensures the error is displayed in the Reasoning output field.
+            return io.NodeOutput(images, error, ui=ui.PreviewText(error, cls=cls))
 
         # Extract generated text and reasoning
         message_output = ""
@@ -312,17 +336,17 @@ class LMStudioBridgeNode(io.ComfyNode):
         if not response_id and debug:
             print("[LM Studio Bridge] Warning: API did not return a response_id. Subsequent chat continuation may fail.")
 
-        # Return reasoning, message, response_id, and the input image for bypass
+        # Return images, message, reasoning, response_id
         return io.NodeOutput(
-            reasoning_output,
-            message_output,
-            response_id,
             images,
+            message_output,
+            reasoning_output,
+            response_id,
             ui=ui.PreviewText(f"Reasoning:\n{reasoning_output}\n\nMessage:\n{message_output}\n\nResponse ID: {response_id}", cls=cls)
         )
 
     @classmethod
-    def _process_image(cls, image, debug):
+    def _process_image(cls, image, debug, max_dimension):
         """Process the input image tensor and return base64 encoded data URL."""
         if image is None:
             return None, None
@@ -332,7 +356,7 @@ class LMStudioBridgeNode(io.ComfyNode):
             if img_np.ndim == 4:
                 img_np = img_np[0]
 
-            img_b64, img_mime = cls._encode_image(img_np)
+            img_b64, img_mime = cls._encode_image(img_np, max_dimension)
             if debug:
                 print(f"[LM Studio Bridge] Image encoded as PNG, base64 length: {len(img_b64)}")
             return img_b64, img_mime
@@ -341,21 +365,20 @@ class LMStudioBridgeNode(io.ComfyNode):
             print(f"[LM Studio Bridge] Error: {error_msg}")
             return None, None
 
-    MAX_IMAGE_DIMENSION = 2048  # Adjust based on your model's capabilities
-
     @classmethod
-    def _resize_image_if_needed(cls, pil_image):
+    def _resize_image_if_needed(cls, pil_image, max_dimension):
         """
-        Resize an image if its largest dimension exceeds MAX_IMAGE_DIMENSION.
+        Resize an image if its largest dimension exceeds max_dimension.
         The aspect ratio is preserved.
         Args:
             pil_image (PIL.Image.Image): The input image.
+            max_dimension (int): Maximum allowed dimension.
         Returns:
             PIL.Image.Image: The resized image, or the original if no resize was needed.
         """
         width, height = pil_image.size
-        if max(width, height) > cls.MAX_IMAGE_DIMENSION:
-            ratio = cls.MAX_IMAGE_DIMENSION / max(width, height)
+        if max(width, height) > max_dimension:
+            ratio = max_dimension / max(width, height)
             new_size = (int(width * ratio), int(height * ratio))
 
             # Pillow version compatibility for resampling filter
@@ -370,13 +393,14 @@ class LMStudioBridgeNode(io.ComfyNode):
         return pil_image
 
     @classmethod
-    def _encode_image(cls, image_tensor):
+    def _encode_image(cls, image_tensor, max_dimension):
         """
         Convert a ComfyUI image tensor to a base64-encoded PNG string with optimizations.
         This method handles the conversion from a float32 tensor in [0,1] to a uint8 PIL image,
         resizes large images, removes unused alpha channels, and saves with PNG compression.
         Args:
             image_tensor (torch.Tensor): A (H, W, C) float32 tensor in [0,1] range.
+            max_dimension (int): Maximum allowed dimension for resizing.
         Returns:
             tuple[str, str]: A tuple containing the base64-encoded PNG string and the MIME type ('image/png').
         """
@@ -397,7 +421,7 @@ class LMStudioBridgeNode(io.ComfyNode):
         pil_image = Image.fromarray(img_array, mode=mode)
 
         # 3. Optimization: Resize if too large (Reduces token/bandwidth usage)
-        pil_image = cls._resize_image_if_needed(pil_image)
+        pil_image = cls._resize_image_if_needed(pil_image, max_dimension)
 
         # 4. Optimization: Check Alpha Channel (Save RGB if alpha is unused)
         if pil_image.mode == 'RGBA':
