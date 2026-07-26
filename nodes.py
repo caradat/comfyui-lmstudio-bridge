@@ -598,4 +598,295 @@ class LMStudioBridgeNode(io.ComfyNode):
 
 class LMStudioBridgeExtension(ComfyExtension):
     async def get_node_list(self) -> list[type[io.ComfyNode]]:
-        return [LMStudioBridgeNode]
+        return [LMStudioBridgeNode, LMStudioUnloadModels]
+
+
+class LMStudioUnloadModels(io.ComfyNode):
+    """Unloads all currently loaded models from LM Studio."""
+
+    @classmethod
+    def define_schema(cls) -> io.Schema:
+        return io.Schema(
+            node_id="caradat.LMStudioUnloadModels",
+            display_name="LM Studio Unload Models",
+            category="caradat",
+            description="Unloads all currently loaded models from LM Studio.",
+            inputs=[
+                io.MultiType.Input(
+                    id="data",
+                    types=[io.Image, io.Latent, io.Mask, io.String, io.Int, io.Float, io.Boolean],
+                    optional=True,
+                    display_name="Data In",
+                    tooltip="Any input data to pass through to output"
+                ),
+                io.String.Input(
+                    id="host",
+                    default=DEFAULT_HOST,
+                    display_name="Host",
+                    tooltip="LM Studio server host address"
+                ),
+                io.Int.Input(
+                    id="port",
+                    default=DEFAULT_PORT,
+                    min=1,
+                    max=65535,
+                    display_name="Port",
+                    tooltip="LM Studio server port"
+                ),
+                io.Int.Input(
+                    id="timeout_seconds",
+                    default=600,
+                    min=60,
+                    max=3600,
+                    step=1,
+                    advanced=True,
+                    display_name="Timeout",
+                    tooltip="Request timeout in seconds"
+                ),
+                io.String.Input(
+                    id="api_token",
+                    default="",
+                    multiline=False,
+                    placeholder="lms-...",
+                    advanced=True,
+                    display_name="API Token",
+                    tooltip="Bearer token for authentication"
+                ),
+                io.Boolean.Input(
+                    id="debug",
+                    default=False,
+                    advanced=True,
+                    display_name="Debug",
+                    tooltip="Enable detailed logging"
+                ),
+            ],
+            outputs=[
+                io.MultiType.Output(display_name="Data Out", tooltip="Passthrough of input data"),
+                io.String.Output(display_name="Models List", tooltip="List of models after unloading (comma-separated)"),
+            ],
+        )
+
+    @classmethod
+    def _is_valid_host(cls, host: str) -> bool:
+        """Check if the host is a valid and safe address."""
+        allowed_hosts = ["localhost", "127.0.0.1", "::1"]
+        if host in allowed_hosts:
+            return True
+        private_ip_pattern = re.compile(r"^(10\.\d{1,3}\.\d{1,3}\.\d{1,3})|" \
+                                        r"(192\.168\.\d{1,3}\.\d{1,3})|" \
+                                        r"(172\.(1[6-9]|2[0-9]|3[0-1])\.\d{1,3}\.\d{1,3})$")
+        return bool(private_ip_pattern.match(host))
+
+    @classmethod
+    def _fetch_models_list(cls, host, port, api_token, debug):
+        """Fetch the list of available models from the LM Studio server with caching.
+        
+        Args:
+            host: The server host.
+            port: The server port.
+            api_token: The API token for authentication.
+            debug: Whether to print debug messages.
+        
+        Returns:
+            tuple[list, str | None]: A tuple containing the list of models and an error message (or None on success).
+        """
+        # Create a cache key from the request parameters
+        cache_key = f"{host}:{port}:{api_token}"
+        cache = _get_cache()
+
+        # Check if we have a cached response and it's still valid (60 seconds TTL)
+        current_time = time.time()
+        if (cache_key in cache['models'] and 
+            cache_key in cache['last_fetch_time'] and
+            current_time - cache['last_fetch_time'][cache_key] < 60):
+            
+            if debug:
+                print(f"[LM Studio Unload] Using cached models list for {cache_key}")
+            return cache['models'][cache_key], None
+
+        # Cache is missing or stale, perform the HTTP request
+        base_url = f"http://{host}:{port}"
+        url = urllib.parse.urljoin(base_url, MODELS_ENDPOINT)
+        headers = {}
+        if api_token:
+            headers["Authorization"] = f"Bearer {api_token}"
+
+        try:
+            if debug:
+                print(f"[LM Studio Unload] Fetching models list from {url}")
+            resp = _get_session().get(url, headers=headers, timeout=(5, 5))
+            resp.raise_for_status()
+            data = resp.json()
+            models = data.get("models", [])
+            
+            # Cache the successful response
+            cache['models'][cache_key] = models
+            cache['last_fetch_time'][cache_key] = current_time
+            
+            return models, None
+            
+        except requests.exceptions.ConnectionError:
+            return None, f"Error: Cannot connect to the LM Studio server at {host}:{port}. Ensure LM Studio is running and the server is enabled."
+        except requests.exceptions.Timeout:
+            return None, "Error: The LM Studio server did not respond to the model list request within 5 seconds."
+        except requests.exceptions.RequestException as e:
+            return None, f"Error when requesting the model list: {str(e)}"
+
+    @classmethod
+    def _unload_model(cls, host, port, instance_id, api_token, timeout_seconds, debug):
+        """Unload a single model instance from LM Studio.
+        
+        Args:
+            host: Server hostname
+            port: Server port
+            instance_id: The instance_id to unload
+            api_token: Optional bearer token for authentication
+            timeout_seconds: Request timeout
+            debug: Enable debug logging
+        
+        Returns:
+            tuple[bool, str]: (success, error_message or empty string)
+        """
+        base_url = f"http://{host}:{port}"
+        url = urllib.parse.urljoin(base_url, "/api/v1/models/unload")
+        payload = {"instance_id": instance_id}
+        headers = {"Content-Type": "application/json"}
+        if api_token:
+            headers["Authorization"] = f"Bearer {api_token}"
+
+        try:
+            if debug:
+                print(f"[LM Studio Unload] Unloading model: {instance_id}")
+                print(f"[LM Studio Unload] Sending request to {url}")
+
+            response = _get_session().post(url, json=payload, headers=headers, timeout=(timeout_seconds, timeout_seconds))
+
+            if debug:
+                print(f"[LM Studio Unload] Response status: {response.status_code}")
+
+            response.raise_for_status()
+            return True, ""
+        except requests.exceptions.ConnectionError:
+            return False, f"Cannot connect to LM Studio server at {host}:{port}"
+        except requests.exceptions.Timeout:
+            return False, f"Request to unload model timed out after {timeout_seconds} seconds"
+        except requests.exceptions.RequestException as e:
+            return False, f"Failed to unload model: {str(e)}"
+        except Exception as e:
+            return False, f"Unexpected error unloading model: {str(e)}"
+
+    @classmethod
+    def _get_all_loaded_models(cls, models_list):
+        """Extract list of loaded model keys from models list.
+        
+        Args:
+            models_list: List of model dictionaries from /api/v1/models
+        
+        Returns:
+            list: List of model keys that have loaded instances
+        """
+        return [model.get("key") for model in models_list if isinstance(model, dict) and model.get("loaded_instances")]
+
+    @classmethod
+    def _format_model_list(cls, models_list):
+        """Format models list as comma-separated string.
+        
+        Args:
+            models_list: List of model dictionaries
+        
+        Returns:
+            str: Comma-separated string of model keys and display names, or "No models loaded"
+        """
+        if not models_list:
+            return "No models loaded"
+        
+        loaded_models = cls._get_all_loaded_models(models_list)
+        if not loaded_models:
+            return "No models loaded"
+        
+        # Build display strings with model key and display name
+        display_items = []
+        for model in models_list:
+            if isinstance(model, dict) and model.get("loaded_instances"):
+                key = model.get("key", "unknown")
+                display_name = model.get("display_name", key)
+                display_items.append(f"{key} ({display_name})")
+        
+        return ", ".join(display_items)
+
+    @classmethod
+    def execute(cls, data=None, host="localhost", port=1234, timeout_seconds=600,
+                api_token="", debug=False) -> io.NodeOutput:
+        """Execute the node: unload all models and return passthrough data.
+        
+        Args:
+            data: Input data to passthrough (any type)
+            host: LM Studio server host
+            port: LM Studio server port
+            timeout_seconds: Request timeout
+            api_token: Optional bearer token for authentication
+            debug: Enable debug logging
+        
+        Returns:
+            io.NodeOutput: (passthrough_data, models_list_string)
+        """
+        # Normalize string inputs
+        host = (host or DEFAULT_HOST).strip()
+        api_token = str(api_token).strip() if api_token and api_token is not False else ""
+        debug = bool(debug)
+
+        # Validate host
+        if not cls._is_valid_host(host):
+            error_msg = f"Invalid host: {host}. Only localhost and private IP addresses are permitted."
+            if debug:
+                print(f"[LM Studio Unload] {error_msg}")
+            return io.NodeOutput(data, error_msg, ui=ui.PreviewText(error_msg, cls=cls))
+
+        # Fetch current model list (cached)
+        models_list, error = cls._fetch_models_list(host, port, api_token, debug)
+        if error:
+            if debug:
+                print(f"[LM Studio Unload] {error}")
+            # Still pass through data, but return error message
+            return io.NodeOutput(data, error, ui=ui.PreviewText(error, cls=cls))
+
+        # Get list of loaded models
+        loaded_models = cls._get_all_loaded_models(models_list)
+        
+        if debug:
+            print(f"[LM Studio Unload] Found {len(loaded_models)} loaded models")
+            for model_key in loaded_models:
+                print(f"[LM Studio Unload] Will unload: {model_key}")
+
+        # Unload each model
+        unload_errors = []
+        for model_key in loaded_models:
+            success, err = cls._unload_model(host, port, model_key, api_token, timeout_seconds, debug)
+            if not success:
+                unload_errors.append(err)
+                if debug:
+                    print(f"[LM Studio Unload] Error unloading {model_key}: {err}")
+
+        # Fetch model list again to confirm unloading
+        models_list_after, _ = cls._fetch_models_list(host, port, api_token, debug)
+        
+        # Format the final model list
+        models_after_str = cls._format_model_list(models_list_after)
+        
+        if debug:
+            print(f"[LM Studio Unload] Models after unloading: {models_after_str}")
+
+        # Prepare result message
+        if unload_errors:
+            result_msg = f"Unloaded {len(loaded_models) - len(unload_errors)}/{len(loaded_models)} models. Errors: {'; '.join(unload_errors)}"
+        elif loaded_models:
+            result_msg = f"Successfully unloaded {len(loaded_models)} models"
+        else:
+            result_msg = "No models were loaded to unload"
+
+        # Return passthrough data and formatted model list
+        return io.NodeOutput(
+            data,
+            models_after_str,
+            ui=ui.PreviewText(f"Status: {result_msg}\n\nModels After: {models_after_str}", cls=cls)
+        )

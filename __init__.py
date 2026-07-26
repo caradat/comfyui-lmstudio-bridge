@@ -2,7 +2,7 @@
 ComfyUI LM Studio Bridge - Integration with local LLM models
 """
 
-from .nodes import LMStudioBridgeNode, LMStudioBridgeExtension
+from .nodes import LMStudioBridgeNode, LMStudioUnloadModels, LMStudioBridgeExtension
 
 # Optional: Path to client-side JS (relative to this __init__.py)
 # WEB_DIRECTORY = "./js"
