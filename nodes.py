@@ -75,7 +75,7 @@ class LMStudioBridgeNode(io.ComfyNode):
                 io.Float.Input("top_p", default=0.95, min=0.0, max=1.0, step=0.01, advanced=True, display_name="Top P", tooltip="Nucleus sampling minimum cumulative probability [0,1]"),
                 io.Int.Input("top_k", default=40, min=0, max=100, step=1, advanced=True, display_name="Top K", tooltip="Top-k sampling number of candidates"),
                 io.Float.Input("repeat_penalty", default=1.1, min=0.0, max=3.0, step=0.1, advanced=True, display_name="Repeat Penalty", tooltip="Repetition penalty (1.0 = no penalty, >1 reduces repetitions)"),
-                io.Int.Input("max_output_tokens", default=8192, min=1, max=16536, display_name="Max Output Tokens", tooltip="Maximum number of tokens to generate"),
+                io.Int.Input("max_output_tokens", default=8192, min=1, max=1048576, display_name="Max Output Tokens", tooltip="Maximum number of tokens to generate"),
                 io.Int.Input("max_image_dimension", default=2048, min=256, max=4096, step=256, advanced=True, display_name="Max Image Dimension", tooltip="Maximum dimension for input images (larger images will be resized)"),
                 io.Boolean.Input("debug", default=False, advanced=True, display_name="Debug", tooltip="Enable detailed logging"),
             ],
@@ -659,6 +659,16 @@ class LMStudioUnloadModels(io.ComfyNode):
                     display_name="Debug",
                     tooltip="Enable detailed logging"
                 ),
+                io.Int.Input(
+                    id="delay_seconds",
+                    default=10,
+                    min=0,
+                    max=300,
+                    step=1,
+                    advanced=True,
+                    display_name="Delay After Unload",
+                    tooltip="Seconds to wait after unloading models before the node completes, allowing time for full memory release"
+                ),
             ],
             outputs=[
                 io.MultiType.Output(display_name="Data Out", tooltip="Passthrough of input data"),
@@ -789,13 +799,13 @@ class LMStudioUnloadModels(io.ComfyNode):
 
     @classmethod
     def _format_model_list(cls, models_list):
-        """Format models list as comma-separated string.
+        """Format models list as comma-separated string of model keys only.
         
         Args:
             models_list: List of model dictionaries
         
         Returns:
-            str: Comma-separated string of model keys and display names, or "No models loaded"
+            str: Comma-separated string of model keys, or "No models loaded"
         """
         if not models_list:
             return "No models loaded"
@@ -804,19 +814,12 @@ class LMStudioUnloadModels(io.ComfyNode):
         if not loaded_models:
             return "No models loaded"
         
-        # Build display strings with model key and display name
-        display_items = []
-        for model in models_list:
-            if isinstance(model, dict) and model.get("loaded_instances"):
-                key = model.get("key", "unknown")
-                display_name = model.get("display_name", key)
-                display_items.append(f"{key} ({display_name})")
-        
-        return ", ".join(display_items)
+        # Return only the model keys, comma-separated
+        return ", ".join(loaded_models)
 
     @classmethod
     def execute(cls, data=None, host="localhost", port=1234, timeout_seconds=600,
-                api_token="", debug=False) -> io.NodeOutput:
+                api_token="", debug=False, delay_seconds=10) -> io.NodeOutput:
         """Execute the node: unload all models and return passthrough data.
         
         Args:
@@ -883,6 +886,10 @@ class LMStudioUnloadModels(io.ComfyNode):
             result_msg = f"Successfully unloaded {len(loaded_models)} models"
         else:
             result_msg = "No models were loaded to unload"
+
+        # Wait to ensure models are fully unloaded before passing work to next node
+        # This guarantees proper sequential execution in the workflow
+        time.sleep(delay_seconds)
 
         # Return passthrough data and formatted model list
         return io.NodeOutput(
