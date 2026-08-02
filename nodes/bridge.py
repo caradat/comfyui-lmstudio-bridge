@@ -321,6 +321,25 @@ class LMStudioBridgeNode(io.ComfyNode):
                 )
             processed_images.append((img_b64, img_mime))
 
+        # 6b. Check if model supports vision (images)
+        if processed_images and model_capabilities:
+            vision_supported = model_capabilities.get("vision", False)
+            if not vision_supported:
+                error_msg = (
+                    f"Error: The model '{effective_model}' does not support image input. "
+                    f"Please use a vision-capable model (e.g., with `capabilities.vision == true`) "
+                    f"or send text-only prompts."
+                )
+                if debug:
+                    print(f"[LM Studio Bridge] {error_msg}")
+                return io.NodeOutput(
+                    images,
+                    error_msg,
+                    "",
+                    "",
+                    ui=ui.PreviewText(error_msg, cls=cls),
+                )
+
         # 7. Build input array for LM Studio API
         input_data = [{"type": "text", "content": prompt}]
         for img_b64, img_mime in processed_images:
@@ -340,9 +359,30 @@ class LMStudioBridgeNode(io.ComfyNode):
             payload["top_k"] = cfg.top_k
             payload["repeat_penalty"] = cfg.repeat_penalty
             payload["max_output_tokens"] = cfg.max_output_tokens
-            # Reasoning: only if config enables it AND model supports it
-            if cfg.reasoning_enabled and model_capabilities and model_capabilities.get("reasoning"):
-                payload["reasoning"] = cfg.reasoning_level
+            # Reasoning: send explicit value only if model supports it.
+            # Use the type field from capabilities to choose between
+            # effort levels (low/medium/high) and toggle (on/off).
+            if model_capabilities and model_capabilities.get("reasoning"):
+                reasoning_info = model_capabilities["reasoning"]
+                reasoning_value = None
+                if isinstance(reasoning_info, dict):
+                    if reasoning_info.get("type") == "effort":
+                        reasoning_value = (
+                            cfg.reasoning_level
+                            if cfg.reasoning_enabled
+                            else "off"
+                        )
+                    elif reasoning_info.get("type") == "toggle":
+                        reasoning_value = (
+                            "on" if cfg.reasoning_enabled else "off"
+                        )
+                    else:
+                        # Unknown type — default to toggle for compatibility
+                        reasoning_value = (
+                            "on" if cfg.reasoning_enabled else "off"
+                        )
+                if reasoning_value is not None:
+                    payload["reasoning"] = reasoning_value
 
         # Conditionally include previous_response_id and set store
         if previous_response_id and previous_response_id.startswith("resp_"):
@@ -355,10 +395,15 @@ class LMStudioBridgeNode(io.ComfyNode):
 
         if debug:
             if model_capabilities and model_capabilities.get("reasoning"):
-                if cfg is not None and cfg.reasoning_enabled:
-                    print(f"[LM Studio Bridge] Model supports reasoning. Sending reasoning level: {cfg.reasoning_level}")
+                if cfg is not None:
+                    reasoning_info = model_capabilities["reasoning"]
+                    if isinstance(reasoning_info, dict) and reasoning_info.get("type") == "effort":
+                        debug_value = cfg.reasoning_level if cfg.reasoning_enabled else "off"
+                    else:
+                        debug_value = "on" if cfg.reasoning_enabled else "off"
+                    print(f"[LM Studio Bridge] Model supports reasoning (type={reasoning_info if isinstance(reasoning_info, dict) else 'unknown'}). Sending: reasoning={debug_value}")
                 else:
-                    print("[LM Studio Bridge] Model supports reasoning, but reasoning is disabled in config.")
+                    print("[LM Studio Bridge] Model supports reasoning, but no config node connected — not sending reasoning parameter.")
             else:
                 print("[LM Studio Bridge] Model does not support reasoning. Parameter will not be sent.")
 

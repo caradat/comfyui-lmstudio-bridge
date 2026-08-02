@@ -9,7 +9,7 @@ _PRIVATE_IP_PATTERN = re.compile(
     r"172\.(1[6-9]|2[0-9]|3[0-1])\.\d{1,3}\.\d{1,3})$"
 )
 
-_MODEL_KEY_PATTERN = re.compile(r"^[a-zA-Z0-9_\-\.]+$")
+_MODEL_KEY_PATTERN = re.compile(r"^[a-zA-Z0-9_\-\.@/]+$")
 
 ALLOWED_HOSTS = {"localhost", "127.0.0.1", "::1"}
 
@@ -57,6 +57,6 @@ def validate_common_inputs(
         return "Host is not valid or not allowed. Only localhost and private IP addresses are permitted."
 
     if model_key and not _MODEL_KEY_PATTERN.match(model_key):
-        return "model_key contains invalid characters. Only letters, numbers, hyphens, underscores, and dots are allowed."
+        return "model_key contains invalid characters. Only letters, numbers, hyphens, underscores, dots, @, and / are allowed."
 
     return True
