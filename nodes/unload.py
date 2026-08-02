@@ -1,5 +1,14 @@
-"""LM Studio Unload Models node — unloads all loaded model instances."""
+"""
+LM Studio Unload Models node — unloads all loaded model instances.
 
+This node uses io.AnyType for the passthrough data input/output.
+io.AnyType is the official V3 API type that accepts any data type
+(image, latent, string, etc.) without type checking.
+This allows the node to forward data unchanged while performing
+its side effect (unloading models from LM Studio).
+"""
+
+import time
 import requests
 from comfy_api.latest import io, ui
 
@@ -10,7 +19,7 @@ from ..core.models import get_all_loaded_instance_ids, format_loaded_models_list
 
 
 class LMStudioUnloadModels(io.ComfyNode):
-    """Unloads all currently loaded models from LM Studio."""
+    """Unloads all currently loaded models from LM Studio server."""
 
     @classmethod
     def define_schema(cls) -> io.Schema:
@@ -20,9 +29,9 @@ class LMStudioUnloadModels(io.ComfyNode):
             category="caradat",
             description="Unloads all currently loaded models from LM Studio.",
             inputs=[
-                io.MultiType.Input(
+                # Passthrough input — accepts any data type
+                io.AnyType.Input(
                     id="data",
-                    types=[io.Image, io.Latent, io.Mask, io.String, io.Int, io.Float, io.Boolean],
                     optional=True,
                     display_name="Data In",
                     tooltip="Any input data to pass through to output",
@@ -79,7 +88,8 @@ class LMStudioUnloadModels(io.ComfyNode):
                 ),
             ],
             outputs=[
-                io.MultiType.Output(
+                # Passthrough output — forwards the input data unchanged
+                io.AnyType.Output(
                     id="data_out",
                     display_name="Data Out",
                     tooltip="Passthrough of input data",
@@ -94,17 +104,15 @@ class LMStudioUnloadModels(io.ComfyNode):
 
     @classmethod
     def execute(
-        cls,
-        data=None,
-        host="localhost",
-        port=1234,
-        timeout_seconds=600,
-        api_token="",
-        debug=False,
-        delay_seconds=10,
+            cls,
+            data=None,
+            host="localhost",
+            port=1234,
+            timeout_seconds=600,
+            api_token="",
+            debug=False,
+            delay_seconds=10,
     ) -> io.NodeOutput:
-        import time
-
         # Normalize string inputs
         host = (host or DEFAULT_HOST).strip()
         api_token = str(api_token).strip() if api_token and api_token is not False else ""
