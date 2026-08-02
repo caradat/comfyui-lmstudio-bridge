@@ -14,6 +14,7 @@ from ..core.models import (
     get_model_capabilities,
 )
 from ..core.image import process_image
+from ..core.types import LMSConfig, LMS_CONFIG
 
 
 class LMStudioBridgeNode(io.ComfyNode):
@@ -92,65 +93,12 @@ class LMStudioBridgeNode(io.ComfyNode):
                     display_name="API Token",
                     tooltip="Bearer token for authentication",
                 ),
-                io.String.Input(
-                    id="model_key",
-                    default="",
-                    display_name="Model Key",
-                    tooltip="Model identifier (leave empty for auto-detect)",
-                ),
-                io.Combo.Input(
-                    id="reasoning",
-                    options=["off", "on", "low", "medium", "high"],
-                    default="off",
-                    display_name="Reasoning",
-                    tooltip="Reasoning effort level",
-                ),
-                io.Float.Input(
-                    id="temperature",
-                    default=0.6,
-                    min=0.0,
-                    max=2.0,
-                    step=0.1,
-                    display_name="Temperature",
-                    tooltip="Controls randomness in generation [0,1]",
-                ),
-                io.Float.Input(
-                    id="top_p",
-                    default=0.95,
-                    min=0.0,
-                    max=1.0,
-                    step=0.01,
+                LMS_CONFIG.Input(
+                    id="config",
+                    optional=True,
                     advanced=True,
-                    display_name="Top P",
-                    tooltip="Nucleus sampling minimum cumulative probability [0,1]",
-                ),
-                io.Int.Input(
-                    id="top_k",
-                    default=40,
-                    min=0,
-                    max=100,
-                    step=1,
-                    advanced=True,
-                    display_name="Top K",
-                    tooltip="Top-k sampling number of candidates",
-                ),
-                io.Float.Input(
-                    id="repeat_penalty",
-                    default=1.1,
-                    min=0.0,
-                    max=3.0,
-                    step=0.1,
-                    advanced=True,
-                    display_name="Repeat Penalty",
-                    tooltip="Repetition penalty (1.0 = no penalty, >1 reduces repetitions)",
-                ),
-                io.Int.Input(
-                    id="max_output_tokens",
-                    default=8192,
-                    min=1,
-                    max=1048576,
-                    display_name="Max Output Tokens",
-                    tooltip="Maximum number of tokens to generate",
+                    display_name="Model Config",
+                    tooltip="Configuration from LM Studio Model Config node. When connected, sampling parameters come from here; otherwise LM Studio defaults are used.",
                 ),
                 io.Int.Input(
                     id="max_image_dimension",
@@ -195,12 +143,40 @@ class LMStudioBridgeNode(io.ComfyNode):
         )
 
     @classmethod
+    def _resolve_config(cls, config=None):
+        """Resolve LMS_CONFIG input to LMSConfig instance or None.
+
+        Accepts LMSConfig object, dict (from ComfyUI serialization), or None.
+        Returns None when config is not connected.
+        """
+        if config is None:
+            return None
+        if isinstance(config, LMSConfig):
+            return config
+        if isinstance(config, dict):
+            return LMSConfig(**config)
+        raise ValueError(f"Expected LMS_CONFIG, dict, or None, got {type(config).__name__}")
+
+    @classmethod
     def validate_inputs(cls, **kwargs) -> bool | str:
+        port = kwargs.get("port", DEFAULT_PORT)
+        timeout_seconds = kwargs.get("timeout_seconds", 300)
+        host = kwargs.get("host", DEFAULT_HOST)
+
+        # Extract model_key from config if provided
+        config = kwargs.get("config")
+        model_key = ""
+        if config is not None:
+            if isinstance(config, LMSConfig):
+                model_key = config.model_key or ""
+            elif isinstance(config, dict):
+                model_key = config.get("model_key", "") or ""
+
         return validate_common_inputs(
-            port=kwargs.get("port", DEFAULT_PORT),
-            timeout_seconds=kwargs.get("timeout_seconds", 300),
-            host=kwargs.get("host", DEFAULT_HOST),
-            model_key=kwargs.get("model_key", ""),
+            port=port,
+            timeout_seconds=timeout_seconds,
+            host=host,
+            model_key=model_key,
         )
 
     @classmethod
@@ -215,13 +191,7 @@ class LMStudioBridgeNode(io.ComfyNode):
         port=1234,
         timeout_seconds=600,
         api_token="",
-        model_key="",
-        reasoning="off",
-        temperature=0.6,
-        top_p=1.0,
-        top_k=40,
-        repeat_penalty=1.1,
-        max_output_tokens=8192,
+        config=None,
         max_image_dimension=2048,
         debug=False,
     ) -> io.NodeOutput:
@@ -231,7 +201,24 @@ class LMStudioBridgeNode(io.ComfyNode):
         previous_response_id = (previous_response_id or "").strip()
         host = (host or DEFAULT_HOST).strip()
         api_token = str(api_token).strip() if api_token and api_token is not False else ""
-        model_key = (model_key or "").strip()
+
+        # Resolve config — may be None if Model Config node not connected
+        cfg = cls._resolve_config(config)
+
+        # model_key from config takes priority; fallback to empty string
+        if cfg is not None:
+            model_key = (cfg.model_key or "").strip()
+        else:
+            model_key = ""
+
+        if debug:
+            if cfg is not None:
+                print(
+                    f"[LM Studio Bridge] Using LM Studio Model Config: temperature={cfg.temperature}, "
+                    f"top_p={cfg.top_p}, top_k={cfg.top_k}, max_output_tokens={cfg.max_output_tokens}"
+                )
+            else:
+                print("[LM Studio Bridge] No config node connected. Using LM Studio defaults for sampling parameters.")
 
         # Parse image batch
         if images is not None:
@@ -346,12 +333,16 @@ class LMStudioBridgeNode(io.ComfyNode):
             "model": effective_model,
             "input": input_data,
             "system_prompt": system_prompt,
-            "max_output_tokens": max_output_tokens,
-            "temperature": temperature,
-            "top_p": top_p,
-            "top_k": top_k,
-            "repeat_penalty": repeat_penalty,
         }
+        if cfg is not None:
+            payload["temperature"] = cfg.temperature
+            payload["top_p"] = cfg.top_p
+            payload["top_k"] = cfg.top_k
+            payload["repeat_penalty"] = cfg.repeat_penalty
+            payload["max_output_tokens"] = cfg.max_output_tokens
+            # Reasoning: only if config enables it AND model supports it
+            if cfg.reasoning_enabled and model_capabilities and model_capabilities.get("reasoning"):
+                payload["reasoning"] = cfg.reasoning_level
 
         # Conditionally include previous_response_id and set store
         if previous_response_id and previous_response_id.startswith("resp_"):
@@ -362,13 +353,14 @@ class LMStudioBridgeNode(io.ComfyNode):
         else:
             payload["store"] = False
 
-        # Only add reasoning parameter if the model supports it
-        if model_capabilities and model_capabilities.get("reasoning"):
-            payload["reasoning"] = reasoning
-            if debug:
-                print(f"[LM Studio Bridge] Model supports reasoning. Sending parameter: {reasoning}")
-        elif debug:
-            print("[LM Studio Bridge] Model does not support reasoning. Parameter will not be sent.")
+        if debug:
+            if model_capabilities and model_capabilities.get("reasoning"):
+                if cfg is not None and cfg.reasoning_enabled:
+                    print(f"[LM Studio Bridge] Model supports reasoning. Sending reasoning level: {cfg.reasoning_level}")
+                else:
+                    print("[LM Studio Bridge] Model supports reasoning, but reasoning is disabled in config.")
+            else:
+                print("[LM Studio Bridge] Model does not support reasoning. Parameter will not be sent.")
 
         # 9. Ensure the model is loaded in LM Studio
         # Pass cached_models_list so ensure_model_loaded can check loaded_instances
