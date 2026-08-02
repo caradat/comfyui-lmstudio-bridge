@@ -6,16 +6,23 @@ io.AnyType is the official V3 API type that accepts any data type
 (image, latent, string, etc.) without type checking.
 This allows the node to forward data unchanged while performing
 its side effect (unloading models from LM Studio).
+
+Progress reporting during the post-unload delay provides user feedback
+about the node's activity when delay_seconds is large.
 """
 
 import time
 import requests
 from comfy_api.latest import io, ui
+from comfy_api.v0_0_2 import ComfyAPISync  # For progress reporting
 
 from ..core.config import DEFAULT_HOST, DEFAULT_PORT
 from ..core.client import get_session, fetch_models_list, invalidate_cache
 from ..core.validation import is_valid_host
 from ..core.models import get_all_loaded_instance_ids, format_loaded_models_list
+
+# Global instance for progress reporting (thread-safe)
+api_sync = ComfyAPISync()
 
 
 class LMStudioUnloadModels(io.ComfyNode):
@@ -136,9 +143,10 @@ class LMStudioUnloadModels(io.ComfyNode):
 
         # Get list of loaded models
         loaded_instance_ids = get_all_loaded_instance_ids(models_list)
+        total_models = len(loaded_instance_ids)
 
         if debug:
-            print(f"[LM Studio Unload] Found {len(loaded_instance_ids)} loaded models")
+            print(f"[LM Studio Unload] Found {total_models} loaded models")
             for instance_id in loaded_instance_ids:
                 print(f"[LM Studio Unload] Will unload: {instance_id}")
 
@@ -204,7 +212,20 @@ class LMStudioUnloadModels(io.ComfyNode):
             result_msg = "No models were loaded to unload"
 
         # Wait to ensure models are fully unloaded before passing work to next node
-        time.sleep(delay_seconds)
+        # Show progress during the delay so the user knows the node is still active
+        if delay_seconds > 0:
+            # Use 10 steps per second for smooth progress (adjustable)
+            steps_per_second = 10
+            total_steps = delay_seconds * steps_per_second
+            for step in range(total_steps + 1):
+                # Progress from 0 to 1 (0% to 100%)
+                progress = step / total_steps
+                api_sync.execution.set_progress(value=progress, max_value=1.0)
+                # Sleep for 1/steps_per_second seconds
+                time.sleep(1.0 / steps_per_second)
+        else:
+            # If no delay, just set progress to 1.0 immediately
+            api_sync.execution.set_progress(value=1.0, max_value=1.0)
 
         return io.NodeOutput(
             data,
