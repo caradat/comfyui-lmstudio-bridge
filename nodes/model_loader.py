@@ -7,10 +7,25 @@ avoiding 400 Bad Request errors caused by JIT loading delays.
 """
 
 from comfy_api.latest import io, ui
+from comfy_api.v0_0_2 import ComfyAPISync
 
 from ..core.types import LMSConfig, LMS_CONFIG
 from ..core.models import ensure_model_loaded
 from ..core.client import fetch_models_list
+
+
+# Global progress reporter for ComfyUI UI
+_api_sync = ComfyAPISync()
+
+
+def _progress_callback(progress: float, status: str) -> None:
+    """Report model loading progress to the ComfyUI frontend.
+
+    Args:
+        progress: Float between 0.0 and 1.0.
+        status: Human-readable status message.
+    """
+    _api_sync.execution.set_progress(value=progress, max_value=1.0)
 
 
 class LMStudioModelLoaderNode(io.ComfyNode):
@@ -114,7 +129,9 @@ class LMStudioModelLoaderNode(io.ComfyNode):
             return config
         if isinstance(config, dict):
             return LMSConfig(**config)
-        raise ValueError(f"Expected LMS_CONFIG, dict, or None, got {type(config).__name__}")
+        raise ValueError(
+            f"Expected LMS_CONFIG, dict, or None, got {type(config).__name__}"
+        )
 
     @classmethod
     def execute(
@@ -143,7 +160,9 @@ class LMStudioModelLoaderNode(io.ComfyNode):
         cfg = cls._resolve_config(config)
         model_key = (cfg.model_key or "").strip()
         host = (host or "localhost").strip()
-        api_token = str(api_token).strip() if api_token and api_token is not False else ""
+        api_token = (
+            str(api_token).strip() if api_token and api_token is not False else ""
+        )
 
         # Resolve effective model (auto-detect if empty)
         models_list = None
@@ -177,7 +196,9 @@ class LMStudioModelLoaderNode(io.ComfyNode):
                 )
 
             if debug:
-                print(f"[LM Studio Model Loader] Auto-detected model: {effective_model}")
+                print(
+                    f"[LM Studio Model Loader] Auto-detected model: {effective_model}"
+                )
         else:
             # Validate model exists in catalog
             models_list, error = fetch_models_list(host, port, api_token, debug)
@@ -202,8 +223,9 @@ class LMStudioModelLoaderNode(io.ComfyNode):
 
             effective_model = model_key
 
-        # Ensure model is loaded
+        # Ensure model is loaded with progress reporting
         status_msg = ""
+        _progress_callback(0.0, "Starting model load...")
         try:
             success = ensure_model_loaded(
                 host,
@@ -213,6 +235,11 @@ class LMStudioModelLoaderNode(io.ComfyNode):
                 debug,
                 timeout=timeout_seconds,
                 models_list=models_list,
+                progress_callback=_progress_callback,
+            )
+            # Report final progress if callback was not invoked
+            _progress_callback(
+                1.0, "Model loading complete" if success else "Model loading failed"
             )
             if success:
                 status_msg = f"Model '{effective_model}' loaded successfully."

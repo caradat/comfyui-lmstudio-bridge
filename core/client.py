@@ -39,6 +39,7 @@ This module DOES:
 - Invalidate caches when explicitly requested
 """
 
+import json
 import threading
 import time
 import copy
@@ -123,19 +124,18 @@ def invalidate_cache(host: str, port: int, api_token: str) -> None:
 
     # 2. Clear module-level loaded status cache for all models on this host/port
     keys_to_delete = [
-        key for key in _model_loaded_cache
-        if key[0] == host and key[1] == port
+        key for key in _model_loaded_cache if key[0] == host and key[1] == port
     ]
     for key in keys_to_delete:
         del _model_loaded_cache[key]
 
 
 def is_model_loaded(
-        host: str,
-        port: int,
-        model_key: str,
-        api_token: str,
-        debug: bool = False,
+    host: str,
+    port: int,
+    model_key: str,
+    api_token: str,
+    debug: bool = False,
 ) -> bool:
     """Check if a specific model is currently loaded in LM Studio.
 
@@ -168,14 +168,18 @@ def is_model_loaded(
         is_loaded, cached_time = _model_loaded_cache[cache_key]
         if current_time - cached_time < _MODEL_LOADED_CACHE_TTL:
             if debug:
-                print(f"[LM Studio Bridge] Model '{model_key}' loaded check cached: {is_loaded}")
+                print(
+                    f"[LM Studio Bridge] Model '{model_key}' loaded check cached: {is_loaded}"
+                )
             return is_loaded
 
     # 2. Fetch fresh models list (uses thread-local cache internally)
     models_list, error = fetch_models_list(host, port, api_token, debug)
     if error:
         if debug:
-            print(f"[LM Studio Bridge] Error checking model '{model_key}' loaded status: {error}")
+            print(
+                f"[LM Studio Bridge] Error checking model '{model_key}' loaded status: {error}"
+            )
         _model_loaded_cache[cache_key] = (False, current_time)
         return False
 
@@ -196,10 +200,10 @@ def is_model_loaded(
 
 
 def fetch_models_list(
-        host: str,
-        port: int,
-        api_token: str,
-        debug: bool = False,
+    host: str,
+    port: int,
+    api_token: str,
+    debug: bool = False,
 ) -> tuple[list, str | None]:
     """Fetch the list of available models from the LM Studio server with caching.
 
@@ -225,9 +229,9 @@ def fetch_models_list(
     # Check cache validity (60s TTL)
     current_time = time.time()
     if (
-            cache_key in cache["models"]
-            and cache_key in cache["last_fetch_time"]
-            and current_time - cache["last_fetch_time"][cache_key] < 60
+        cache_key in cache["models"]
+        and cache_key in cache["last_fetch_time"]
+        and current_time - cache["last_fetch_time"][cache_key] < 60
     ):
         if debug:
             print(f"[LM Studio Bridge] Using cached models list for {cache_key}")
@@ -270,15 +274,19 @@ def fetch_models_list(
 
 
 def send_chat_request(
-        host: str,
-        port: int,
-        payload: dict,
-        headers: dict,
-        timeout_seconds: int,
-        debug: bool = False,
-        max_retries: int = 2,
+    host: str,
+    port: int,
+    payload: dict,
+    headers: dict,
+    timeout_seconds: int,
+    debug: bool = False,
+    max_retries: int = 2,
+    progress_callback=None,
 ) -> tuple[dict | None, str | None, int]:
     """Send a chat request to the LM Studio API with retry logic for 400 errors.
+
+    When `progress_callback` is provided, the request uses SSE streaming
+    so that generation progress can be reported via the callback.
 
     LM Studio may return 400 Bad Request when:
     - JIT loading is disabled and the model is not yet loaded
@@ -286,6 +294,11 @@ def send_chat_request(
 
     This method retries up to max_retries times with 1-second delays to
     handle these transient conditions.
+
+    SSE events consumed (when streaming):
+      - model_load.start/progress/end    → progress 0.1–0.3
+      - prompt_processing.start/end      → progress 0.3–0.4
+      - message.start/delta/end          → progress 0.4–1.0
 
     Args:
         host: The server host.
@@ -295,6 +308,7 @@ def send_chat_request(
         timeout_seconds: Request timeout in seconds.
         debug: Whether to print debug messages.
         max_retries: Maximum number of retry attempts for 400 errors.
+        progress_callback: Optional callable(progress: float, status: str).
 
     Returns:
         A tuple of (data dict or None, error_message or None, status_code int).
@@ -306,26 +320,233 @@ def send_chat_request(
 
     for attempt in range(max_retries + 1):
         try:
-            response = get_session().post(
-                url, json=payload, headers=headers, timeout=(timeout_seconds, timeout_seconds)
-            )
-
-            if debug:
-                print(f"[LM Studio Bridge] Response status: {response.status_code}")
-
-            # Handle 400 Bad Request — retry with delay
-            if response.status_code == 400 and attempt < max_retries:
+            # --- SSE streaming mode (for progress tracking) ---
+            if progress_callback is not None:
                 if debug:
                     print(
-                        f"[LM Studio Bridge] 400 Bad Request (attempt {attempt + 1}/{max_retries + 1}), "
-                        "retrying in 1s..."
+                        "[LM Studio Bridge] Using SSE streaming for progress tracking"
                     )
-                time.sleep(1.0)
-                continue
 
-            # Success or non-retryable error
-            response.raise_for_status()
-            return response.json(), None, response.status_code
+                stream_payload = {**payload, "stream": True}
+                response = get_session().post(
+                    url,
+                    json=stream_payload,
+                    headers=headers,
+                    timeout=(timeout_seconds, timeout_seconds),
+                    stream=True,
+                )
+
+                if debug:
+                    print(
+                        f"[LM Studio Bridge] SSE response status: {response.status_code}"
+                    )
+
+                if response.status_code == 400 and attempt < max_retries:
+                    if debug:
+                        print(
+                            f"[LM Studio Bridge] 400 Bad Request (attempt {attempt + 1}/{max_retries + 1}), "
+                            "retrying in 1s..."
+                        )
+                    time.sleep(1.0)
+                    continue
+
+                # Parse SSE events and extract final aggregated response
+                # LM Studio SSE format: event line + data line
+                current_event = ""
+                final_data = None
+                error_event = None
+                last_progress = 0.0
+                last_status = "Generating..."
+                # Accumulate message and reasoning content from delta events
+                # as a fallback if chat.end does not contain aggregated output
+                accumulated_message = ""
+                accumulated_reasoning = ""
+
+                for line in response.iter_lines(decode_unicode=True):
+                    if not line:
+                        continue
+
+                    if line.startswith("event: "):
+                        current_event = line[7:].strip()
+                        continue
+
+                    if line.startswith("data: "):
+                        data_str = line[6:]
+                        event_type = current_event
+                        current_event = ""
+
+                        # Parse JSON from data line (separate from event type)
+                        event_data = None
+                        if data_str:
+                            try:
+                                event_data = json.loads(data_str)
+                            except json.JSONDecodeError:
+                                pass
+
+                        # --- Progress tracking by event type ---
+                        if event_type in (
+                            "model_load.start",
+                            "model_load.progress",
+                            "model_load.end",
+                        ):
+                            if event_type == "model_load.start":
+                                last_progress = 0.1
+                                last_status = "Loading model..."
+                            elif event_type == "model_load.progress" and event_data:
+                                last_progress = 0.1 + 0.2 * event_data.get(
+                                    "progress", 0
+                                )
+                                last_status = event_data.get("status", "Loading...")
+                            elif event_type == "model_load.end":
+                                last_progress = 0.3
+                                last_status = "Model loaded, processing prompt..."
+
+                        elif event_type in (
+                            "prompt_processing.start",
+                            "prompt_processing.progress",
+                            "prompt_processing.end",
+                        ):
+                            if event_type == "prompt_processing.start":
+                                last_progress = 0.3
+                                last_status = "Processing prompt..."
+                            elif event_type == "prompt_processing.end":
+                                last_progress = 0.4
+                                last_status = "Generating..."
+
+                        elif event_type in (
+                            "reasoning.start",
+                            "reasoning.delta",
+                            "reasoning.end",
+                        ):
+                            if event_type == "reasoning.start":
+                                last_progress = 0.45
+                                last_status = "Reasoning..."
+                            elif event_type == "reasoning.delta" and event_data:
+                                last_progress = max(last_progress, 0.45)
+                                # Accumulate reasoning content
+                                reasoning_content = event_data.get("content", "")
+                                if reasoning_content:
+                                    accumulated_reasoning += reasoning_content
+                            elif event_type == "reasoning.end":
+                                last_progress = max(last_progress, 0.55)
+                                last_status = "Generating message..."
+
+                        elif event_type in (
+                            "tool_call.start",
+                            "tool_call.arguments",
+                            "tool_call.success",
+                            "tool_call.failure",
+                        ):
+                            last_progress = max(last_progress, 0.6)
+                            last_status = event_type.replace("_", " ")
+
+                        elif event_type in (
+                            "message.start",
+                            "message.delta",
+                            "message.end",
+                        ):
+                            if event_type == "message.start":
+                                last_progress = max(last_progress, 0.6)
+                                last_status = "Generating message..."
+                            elif event_type == "message.delta" and event_data:
+                                last_progress = max(last_progress, 0.65)
+                                # Accumulate message content from delta events
+                                message_content = event_data.get("content", "")
+                                if message_content:
+                                    accumulated_message += message_content
+                            elif event_type == "message.end":
+                                last_progress = max(last_progress, 0.9)
+                                last_status = "Finalizing response..."
+
+                        elif event_type == "chat.end":
+                            last_progress = 1.0
+                            last_status = "Complete"
+                            if event_data:
+                                final_data = event_data
+                            break
+
+                        elif event_type == "error":
+                            if event_data:
+                                error_event = event_data
+                            else:
+                                error_event = {"message": data_str}
+                            break
+
+                        # Report progress for all events
+                        progress_callback(last_progress, last_status)
+
+                # Handle errors
+                if error_event:
+                    error_msg = error_event.get("message", "Unknown error")
+                    return None, f"Error during generation: {error_msg}", 0
+
+                # Return the final aggregated response from chat.end
+                if final_data:
+                    # If chat.end lacks 'output' field, enrich it with accumulated content
+                    if "output" not in final_data and (accumulated_message or accumulated_reasoning):
+                        # Build output array from accumulated content
+                        output_items = []
+                        if accumulated_reasoning:
+                            output_items.append({
+                                "type": "reasoning",
+                                "content": accumulated_reasoning,
+                            })
+                        if accumulated_message:
+                            output_items.append({
+                                "type": "message",
+                                "content": accumulated_message,
+                            })
+                        if output_items:
+                            final_data["output"] = output_items
+                            # Preserve response_id if present
+                            final_data["response_id"] = final_data.get("response_id", "")
+                    return final_data, None, response.status_code
+
+                # If no final_data but we have accumulated content, build a minimal response
+                if accumulated_message or accumulated_reasoning:
+                    fallback_data = {
+                        "output": [],
+                        "response_id": "",
+                    }
+                    if accumulated_reasoning:
+                        fallback_data["output"].append({
+                            "type": "reasoning",
+                            "content": accumulated_reasoning,
+                        })
+                    if accumulated_message:
+                        fallback_data["output"].append({
+                            "type": "message",
+                            "content": accumulated_message,
+                        })
+                    return fallback_data, None, response.status_code
+
+                return None, "Error: No response received from server", 0
+
+            # --- Non-streaming mode (legacy) ---
+            else:
+                response = get_session().post(
+                    url,
+                    json=payload,
+                    headers=headers,
+                    timeout=(timeout_seconds, timeout_seconds),
+                )
+
+                if debug:
+                    print(f"[LM Studio Bridge] Response status: {response.status_code}")
+
+                # Handle 400 Bad Request — retry with delay
+                if response.status_code == 400 and attempt < max_retries:
+                    if debug:
+                        print(
+                            f"[LM Studio Bridge] 400 Bad Request (attempt {attempt + 1}/{max_retries + 1}), "
+                            "retrying in 1s..."
+                        )
+                    time.sleep(1.0)
+                    continue
+
+                # Success or non-retryable error
+                response.raise_for_status()
+                return response.json(), None, response.status_code
 
         except requests.exceptions.ConnectionError:
             return (
@@ -343,7 +564,11 @@ def send_chat_request(
             )
 
         except requests.exceptions.HTTPError as e:
-            if e.response is not None and e.response.status_code == 400 and attempt == max_retries:
+            if (
+                e.response is not None
+                and e.response.status_code == 400
+                and attempt == max_retries
+            ):
                 return (
                     None,
                     "Error: Request to LM Studio server failed: 400 Bad Request. "
@@ -361,3 +586,54 @@ def send_chat_request(
 
         except Exception as e:
             return None, f"LM Studio Bridge Error: {str(e)}", 0
+
+
+def load_model_with_progress(
+    host: str,
+    port: int,
+    model_key: str,
+    api_token: str,
+    debug: bool = False,
+) -> tuple[float, str, bool]:
+    """Send POST /api/v1/models/load and return a progress snapshot.
+
+    LM Studio does NOT support SSE streaming for the /models/load endpoint.
+    Progress tracking is handled by polling in models.py.
+
+    Returns:
+        A tuple of (progress_float, status_message, success_bool).
+        Progress is 0.4 on success (polling will carry it to 1.0).
+    """
+    from .config import MODELS_LOAD_ENDPOINT
+
+    url = f"http://{host}:{port}" + MODELS_LOAD_ENDPOINT
+    payload = {"model": model_key}
+    headers = {"Content-Type": "application/json"}
+    if api_token:
+        headers["Authorization"] = f"Bearer {api_token}"
+
+    try:
+        response = get_session().post(
+            url, json=payload, headers=headers, timeout=(300, 300)
+        )
+
+        if response.status_code in (200, 409):
+            if debug:
+                print(
+                    f"[LM Studio Bridge] Model '{model_key}' load accepted (status {response.status_code})"
+                )
+            return 0.4, "Loading model...", True
+
+        error_text = response.text.strip()[:200] if response.text else "Unknown error"
+        if debug:
+            print(f"[LM Studio Bridge] Load request failed: {error_text}")
+        return 0.0, f"Load failed: {error_text}", False
+
+    except requests.exceptions.ConnectionError:
+        return 0.0, "Error: Cannot connect to LM Studio server.", False
+    except requests.exceptions.Timeout:
+        return 0.0, "Error: Model loading timed out after 300 seconds.", False
+    except requests.exceptions.RequestException as e:
+        return 0.0, f"Error during model loading: {str(e)}", False
+    except Exception as e:
+        return 0.0, f"Unexpected error during model loading: {str(e)}", False

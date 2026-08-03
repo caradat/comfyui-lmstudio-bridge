@@ -44,9 +44,16 @@ This module does NOT:
 
 import time
 import requests
+from collections.abc import Callable
 
 from .config import MODELS_LOAD_ENDPOINT
-from .client import get_session, fetch_models_list, is_model_loaded, invalidate_cache
+from .client import (
+    get_session,
+    fetch_models_list,
+    is_model_loaded,
+    invalidate_cache,
+    load_model_with_progress,
+)
 
 
 # ============================================================================
@@ -112,13 +119,100 @@ from .client import get_session, fetch_models_list, is_model_loaded, invalidate_
 _last_loaded_model: dict[tuple[str, int], str | None] = {}
 
 
+def preload_model_with_progress(
+    host: str,
+    port: int,
+    model_key: str,
+    api_token: str,
+    debug: bool = False,
+    progress_callback: Callable[[float, str], None] | None = None,
+) -> tuple[bool, str]:
+    """Load a model and report progress via callback using polling confirmation.
+
+    Combines POST /models/load (no SSE — LM Studio does not support streaming
+    for this endpoint) with polling GET /models to confirm the model appears
+    in loaded_instances.
+
+    Progress flow:
+    1. load_model_with_progress() returns progress=0.4 → callback(0.4, "Loading...")
+    2. Each polling attempt increments progress (0.5, 0.6, 0.7, 0.8)
+    3. On confirmation: callback(1.0, "Model loaded and confirmed")
+
+    Args:
+        host: The server host.
+        port: The server port.
+        model_key: The model identifier to load.
+        api_token: The API token for authentication.
+        debug: Whether to print debug messages.
+        progress_callback: Optional callable(progress: float, status: str) for UI updates.
+
+    Returns:
+        A tuple of (success_bool, final_status_message).
+    """
+    # Step 1: Send POST /models/load (no SSE support)
+    if progress_callback:
+        if debug:
+            print(f"[LM Studio Model Loader] Starting model load for '{model_key}'...")
+
+    sse_progress, sse_status, sse_success = load_model_with_progress(
+        host, port, model_key, api_token, debug
+    )
+
+    # Report initial progress (0.4)
+    if progress_callback:
+        progress_callback(sse_progress, sse_status)
+
+    # Step 2: Invalidate cache and poll for confirmation
+    invalidate_cache(host, port, api_token)
+
+    poll_attempts = 5
+    poll_delay = 1.0
+    for poll in range(poll_attempts):
+        models_list, _ = fetch_models_list(host, port, api_token, debug=False)
+        if models_list:
+            for model in models_list:
+                if isinstance(model, dict) and model.get("key") == model_key:
+                    if (
+                        model.get("loaded_instances")
+                        and len(model["loaded_instances"]) > 0
+                    ):
+                        if progress_callback:
+                            progress_callback(1.0, "Model loaded and confirmed")
+                        if debug:
+                            print(
+                                f"[LM Studio Model Loader] Model '{model_key}' confirmed after {poll + 1} poll(s)."
+                            )
+                        return True, f"Model '{model_key}' loaded successfully."
+
+        if poll < poll_attempts - 1:
+            # Interim progress during polling (0.5 to 0.8)
+            interim_progress = 0.5 + 0.3 * (poll / poll_attempts)
+            if progress_callback:
+                progress_callback(interim_progress, "Confirming load...")
+            if debug:
+                print(
+                    f"[LM Studio Model Loader] Waiting for confirmation (attempt {poll + 1}/{poll_attempts})"
+                )
+            time.sleep(poll_delay)
+
+    # Fallback: if SSE was successful, consider it a partial success
+    if sse_success:
+        if progress_callback:
+            progress_callback(0.95, "Model loading accepted, may still initialise")
+        return True, f"Model '{model_key}' load accepted (may still be initialising)."
+
+    if progress_callback:
+        progress_callback(0.0, sse_status or "Model loading failed")
+    return False, sse_status or "Model loading failed"
+
+
 def preload_model(
-        host: str,
-        port: int,
-        model_key: str,
-        api_token: str,
-        debug: bool = False,
-        timeout: int = 300,
+    host: str,
+    port: int,
+    model_key: str,
+    api_token: str,
+    debug: bool = False,
+    timeout: int = 300,
 ) -> bool:
     """Attempt to explicitly preload a model into LM Studio.
 
@@ -148,7 +242,9 @@ def preload_model(
         headers["Authorization"] = f"Bearer {api_token}"
 
     try:
-        resp = get_session().post(url, json=payload, headers=headers, timeout=(timeout, timeout))
+        resp = get_session().post(
+            url, json=payload, headers=headers, timeout=(timeout, timeout)
+        )
 
         # 200 OK or 409 Conflict both mean the model load was accepted
         # (409 = already loaded, which is fine)
@@ -163,11 +259,15 @@ def preload_model(
                 return False
             # For other non-success status codes, log a warning but don't fail hard
             if debug:
-                print(f"[LM Studio Bridge] Model preload returned status {resp.status_code}: {resp.text.strip()[:200]}")
+                print(
+                    f"[LM Studio Bridge] Model preload returned status {resp.status_code}: {resp.text.strip()[:200]}"
+                )
             return False
 
         if debug:
-            print(f"[LM Studio Bridge] Model '{model_key}' preload accepted (status: {resp.status_code}), waiting for loaded_instances...")
+            print(
+                f"[LM Studio Bridge] Model '{model_key}' preload accepted (status: {resp.status_code}), waiting for loaded_instances..."
+            )
 
         # CRITICAL: Invalidate cache before polling.
         # Otherwise fetch_models_list will return the stale cached list
@@ -183,18 +283,27 @@ def preload_model(
             if models_list:
                 for model in models_list:
                     if isinstance(model, dict) and model.get("key") == model_key:
-                        if model.get("loaded_instances") and len(model["loaded_instances"]) > 0:
+                        if (
+                            model.get("loaded_instances")
+                            and len(model["loaded_instances"]) > 0
+                        ):
                             if debug:
-                                print(f"[LM Studio Bridge] Model '{model_key}' confirmed loaded after {poll + 1} poll(s).")
+                                print(
+                                    f"[LM Studio Bridge] Model '{model_key}' confirmed loaded after {poll + 1} poll(s)."
+                                )
                             return True
 
             if poll < poll_attempts - 1:
                 if debug:
-                    print(f"[LM Studio Bridge] Model '{model_key}' not yet in loaded_instances, polling again in {poll_delay}s (attempt {poll + 1}/{poll_attempts})")
+                    print(
+                        f"[LM Studio Bridge] Model '{model_key}' not yet in loaded_instances, polling again in {poll_delay}s (attempt {poll + 1}/{poll_attempts})"
+                    )
                 time.sleep(poll_delay)
 
         if debug:
-            print(f"[LM Studio Bridge] Model '{model_key}' preload accepted but not confirmed in loaded_instances after {poll_attempts} polls.")
+            print(
+                f"[LM Studio Bridge] Model '{model_key}' preload accepted but not confirmed in loaded_instances after {poll_attempts} polls."
+            )
         return False
 
     except requests.exceptions.RequestException as e:
@@ -205,8 +314,8 @@ def preload_model(
 
 
 def find_loaded_models(
-        models_list: list,
-        model_type: str | None = None,
+    models_list: list,
+    model_type: str | None = None,
 ) -> list:
     """Extract keys of models that have loaded instances, optionally filtered by type.
 
@@ -233,7 +342,7 @@ def find_loaded_models(
 
 
 def find_fallback_model(
-        models_list: list, debug: bool = False
+    models_list: list, debug: bool = False
 ) -> tuple[str | None, str | None]:
     """Fallback strategy when no models are currently loaded (JIT loading).
 
@@ -264,33 +373,38 @@ def find_fallback_model(
     model_id = llm_models[0]
     if len(llm_models) > 1:
         if debug:
-            print(f"[LM Studio Bridge] Multiple LLMs available, no loaded models. Using first: {model_id}")
+            print(
+                f"[LM Studio Bridge] Multiple LLMs available, no loaded models. Using first: {model_id}"
+            )
     else:
         if debug:
-            print(f"[LM Studio Bridge] No loaded_instances found, relying on JIT loading for: {model_id}")
+            print(
+                f"[LM Studio Bridge] No loaded_instances found, relying on JIT loading for: {model_id}"
+            )
     return model_id, None
 
 
 def ensure_model_loaded(
-        host: str,
-        port: int,
-        model_key: str,
-        api_token: str,
-        debug: bool = False,
-        timeout: int = 300,
-        models_list: list | None = None,
+    host: str,
+    port: int,
+    model_key: str,
+    api_token: str,
+    debug: bool = False,
+    timeout: int = 300,
+    models_list: list | None = None,
+    progress_callback: Callable[[float, str], None] | None = None,
 ) -> bool:
     """Ensures the specified model is loaded in LM Studio.
 
     This is the main entry point for model loading. It delegates to client.py's
     is_model_loaded() for status checking (single source of truth) and only
-    triggers preload_model() when necessary.
+    triggers preload_model_with_progress() when necessary.
 
     Logic:
     1. Check unified cache in client.py (is_model_loaded) — shared source of truth
        prevents race conditions between client.py and models.py caches.
     2. If pre-fetched models_list is provided, check it directly (no HTTP call).
-    3. If not loaded, send POST /models/load to preload the model.
+    3. If not loaded, send POST /models/load with SSE progress tracking.
     4. Remember the model in _last_loaded_model for JIT auto-unload protection.
     5. Invalidate caches so next check sees fresh state.
 
@@ -305,6 +419,7 @@ def ensure_model_loaded(
         debug: Whether to print debug messages.
         timeout: Request timeout in seconds for preload (default 300).
         models_list: Optional pre-fetched models list. If provided, avoids an extra GET /models call.
+        progress_callback: Optional callable(progress: float, status: str) for UI progress updates.
 
     Returns:
         True if the model is now loaded, False on failure.
@@ -316,7 +431,9 @@ def ensure_model_loaded(
                 loaded_instances = model.get("loaded_instances")
                 if loaded_instances and len(loaded_instances) > 0:
                     if debug:
-                        print(f"[LM Studio Bridge] Model '{model_key}' confirmed loaded via passed models_list.")
+                        print(
+                            f"[LM Studio Bridge] Model '{model_key}' confirmed loaded via passed models_list."
+                        )
                     return True
                 break
 
@@ -324,7 +441,9 @@ def ensure_model_loaded(
     cached_loaded = is_model_loaded(host, port, model_key, api_token, debug)
     if cached_loaded:
         if debug:
-            print(f"[LM Studio Bridge] Model '{model_key}' confirmed loaded via client.py cache.")
+            print(
+                f"[LM Studio Bridge] Model '{model_key}' confirmed loaded via client.py cache."
+            )
         return True
 
     # 3. Requested model is not loaded — preload it.
@@ -332,13 +451,17 @@ def ensure_model_loaded(
     if debug:
         print(f"[LM Studio Bridge] Model '{model_key}' is not loaded. Preloading...")
 
-    success = preload_model(host, port, model_key, api_token, debug, timeout=timeout)
+    success, _ = preload_model_with_progress(
+        host, port, model_key, api_token, debug, progress_callback=progress_callback
+    )
     if success:
         # Remember this model for next auto-detect (JIT auto-unload protection)
         host_port = (host, port)
         _last_loaded_model[host_port] = model_key
         if debug:
-            print(f"[LM Studio Bridge] Remembered last loaded model for this host: {model_key}")
+            print(
+                f"[LM Studio Bridge] Remembered last loaded model for this host: {model_key}"
+            )
 
         # Invalidate cached status so next check will be fresh
         invalidate_cache(host, port, api_token)
@@ -346,13 +469,13 @@ def ensure_model_loaded(
 
 
 def get_effective_model(
-        host: str,
-        port: int,
-        model_key: str,
-        api_token: str,
-        debug: bool = False,
-        max_retries: int = 3,
-        retry_delay: float = 1.0,
+    host: str,
+    port: int,
+    model_key: str,
+    api_token: str,
+    debug: bool = False,
+    max_retries: int = 3,
+    retry_delay: float = 1.0,
 ) -> tuple[str | None, str | None, list | None]:
     """Determines the effective model ID to use (auto-detect).
 
@@ -386,7 +509,9 @@ def get_effective_model(
     """
     for attempt in range(max_retries):
         if attempt > 0 and debug:
-            print(f"[LM Studio Bridge] Retry attempt {attempt}/{max_retries - 1} waiting for loaded model...")
+            print(
+                f"[LM Studio Bridge] Retry attempt {attempt}/{max_retries - 1} waiting for loaded model..."
+            )
 
         models_list, error = fetch_models_list(host, port, api_token, debug)
         if error:
@@ -395,7 +520,9 @@ def get_effective_model(
         if not models_list:
             if attempt < max_retries - 1:
                 if debug:
-                    print(f"[LM Studio Bridge] Models list empty, retrying in {retry_delay}s...")
+                    print(
+                        f"[LM Studio Bridge] Models list empty, retrying in {retry_delay}s..."
+                    )
                 time.sleep(retry_delay)
                 continue
             return (
@@ -411,16 +538,22 @@ def get_effective_model(
         if loaded_models:
             if len(loaded_models) > 1:
                 if debug:
-                    print(f"[LM Studio Bridge] WARNING: Multiple LLMs loaded ({', '.join(loaded_models)}), using first: {loaded_models[0]}")
+                    print(
+                        f"[LM Studio Bridge] WARNING: Multiple LLMs loaded ({', '.join(loaded_models)}), using first: {loaded_models[0]}"
+                    )
                 return loaded_models[0], None, models_list
 
             if debug:
-                print(f"[LM Studio Bridge] Found loaded LLM: {loaded_models[0]} (attempt {attempt + 1})")
+                print(
+                    f"[LM Studio Bridge] Found loaded LLM: {loaded_models[0]} (attempt {attempt + 1})"
+                )
             return loaded_models[0], None, models_list
 
         if attempt < max_retries - 1:
             if debug:
-                print(f"[LM Studio Bridge] No loaded LLMs yet, retrying in {retry_delay}s...")
+                print(
+                    f"[LM Studio Bridge] No loaded LLMs yet, retrying in {retry_delay}s..."
+                )
             time.sleep(retry_delay)
 
     # All retries exhausted, try fallback strategies
@@ -430,7 +563,9 @@ def get_effective_model(
     last_loaded = _last_loaded_model.get((host, port))
     if last_loaded:
         if debug:
-            print(f"[LM Studio Bridge] No loaded LLMs found, preferring last loaded model: {last_loaded}")
+            print(
+                f"[LM Studio Bridge] No loaded LLMs found, preferring last loaded model: {last_loaded}"
+            )
         # Check if last_loaded is still in the catalog
         for model in models_list:
             if isinstance(model, dict) and model.get("key") == last_loaded:
@@ -442,12 +577,12 @@ def get_effective_model(
 
 
 def get_model_capabilities(
-        host: str,
-        port: int,
-        model_key: str,
-        api_token: str,
-        debug: bool = False,
-        models_list: list | None = None,
+    host: str,
+    port: int,
+    model_key: str,
+    api_token: str,
+    debug: bool = False,
+    models_list: list | None = None,
 ) -> tuple[dict | None, str | None]:
     """Query the LM Studio server for the capabilities of a specific model.
 
@@ -474,10 +609,15 @@ def get_model_capabilities(
             capabilities = model.get("capabilities", {})
             reasoning_supported = "reasoning" in capabilities
             if debug:
-                print(f"[LM Studio Bridge] Model {model_key} reasoning support: {reasoning_supported}")
+                print(
+                    f"[LM Studio Bridge] Model {model_key} reasoning support: {reasoning_supported}"
+                )
             return capabilities, None
 
-    return None, f"Error: Model '{model_key}' not found in the list of available models."
+    return (
+        None,
+        f"Error: Model '{model_key}' not found in the list of available models.",
+    )
 
 
 def get_all_loaded_instance_ids(models_list: list) -> list:
