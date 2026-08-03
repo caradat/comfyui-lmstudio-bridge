@@ -135,8 +135,9 @@ def preload_model_with_progress(
 
     Progress flow:
     1. load_model_with_progress() returns progress=0.4 → callback(0.4, "Loading...")
-    2. Each polling attempt increments progress (0.5, 0.6, 0.7, 0.8)
-    3. On confirmation: callback(1.0, "Model loaded and confirmed")
+    2. Each polling attempt increments progress (capped at 0.5)
+    3. On confirmation: callback(0.5, "Model loaded and confirmed")
+       SSE events then clamp to 0.5 and smoothly continue to 1.0
 
     Args:
         host: The server host.
@@ -158,9 +159,10 @@ def preload_model_with_progress(
         host, port, model_key, api_token, debug
     )
 
-    # Report initial progress (0.4)
+    # Report initial progress (0.4) — cap at 0.5 so SSE can clamp and
+    # smoothly continue from here to 1.0 without overshooting.
     if progress_callback:
-        progress_callback(sse_progress, sse_status)
+        progress_callback(min(sse_progress, 0.5), sse_status)
 
     # Step 2: Invalidate cache and poll for confirmation
     invalidate_cache(host, port, api_token)
@@ -177,7 +179,7 @@ def preload_model_with_progress(
                         and len(model["loaded_instances"]) > 0
                     ):
                         if progress_callback:
-                            progress_callback(1.0, "Model loaded and confirmed")
+                            progress_callback(0.5, "Model loaded and confirmed")
                         if debug:
                             print(
                                 f"[LM Studio Model Loader] Model '{model_key}' confirmed after {poll + 1} poll(s)."
@@ -185,8 +187,8 @@ def preload_model_with_progress(
                         return True, f"Model '{model_key}' loaded successfully."
 
         if poll < poll_attempts - 1:
-            # Interim progress during polling (0.5 to 0.8)
-            interim_progress = 0.5 + 0.3 * (poll / poll_attempts)
+            # Interim progress during polling (0.5 to 0.5 — capped at 0.5)
+            interim_progress = min(0.5, 0.5 + 0.3 * (poll / poll_attempts))
             if progress_callback:
                 progress_callback(interim_progress, "Confirming load...")
             if debug:
@@ -198,7 +200,7 @@ def preload_model_with_progress(
     # Fallback: if SSE was successful, consider it a partial success
     if sse_success:
         if progress_callback:
-            progress_callback(0.95, "Model loading accepted, may still initialise")
+            progress_callback(0.5, "Model loading accepted, may still initialise")
         return True, f"Model '{model_key}' load accepted (may still be initialising)."
 
     if progress_callback:

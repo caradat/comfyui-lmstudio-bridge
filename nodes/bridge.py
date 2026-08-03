@@ -895,6 +895,9 @@ class LMStudioBridgeNode(io.ComfyNode):
         )
 
         # Phase 8: Ensure model is loaded with progress reporting
+        # Progress during preload is capped at 0.5 so SSE events can clamp
+        # against it (max(0.1, 0.5) = 0.5) and smoothly continue to 1.0
+        # without overshooting.
         _progress_callback(0.1, "Starting...")
         load_error = cls._ensure_model_loaded(
             effective_model,
@@ -912,12 +915,12 @@ class LMStudioBridgeNode(io.ComfyNode):
         # Heartbeat during the 0.5s delay after model load to keep the
         # progress bar visually alive (LM Studio needs ~0.5s to finalise
         # model state after ensure_model_loaded completes).
-        # Clamp to 0.95 max so SSE events can smoothly carry the bar to 1.0
-        # without overshooting (e.g. 0.95 + 0.05 ticks would exceed 1.0).
+        # Clamp to 0.5 max so SSE events can clamp against this value
+        # and smoothly continue from 0.5 to 1.0.
         heartbeat_interval = 0.1
         heartbeat_count = 0
         while heartbeat_count < 5:
-            _last_progress["progress"] = min(_last_progress["progress"] + 0.05, 0.95)
+            _last_progress["progress"] = min(_last_progress["progress"] + 0.05, 0.5)
             _api_sync.execution.set_progress(
                 value=_last_progress["progress"], max_value=1.0
             )
