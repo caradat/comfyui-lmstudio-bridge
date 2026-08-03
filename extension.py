@@ -7,6 +7,7 @@ from .nodes import (
     LMStudioUnloadModels,
     LMStudioConfigAdvancedNode,
     LMStudioConfigSimpleNode,
+    LMStudioModelLoaderNode,
 )
 
 
@@ -19,4 +20,5 @@ class LMStudioBridgeExtension(ComfyExtension):
             LMStudioUnloadModels,
             LMStudioConfigAdvancedNode,
             LMStudioConfigSimpleNode,
+            LMStudioModelLoaderNode,
         ]

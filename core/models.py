@@ -50,6 +50,58 @@ from .client import get_session, fetch_models_list, is_model_loaded, invalidate_
 
 
 # ============================================================================
+# LM Studio API response formats (GET /api/v1/models)
+# ============================================================================
+# Each item in the models list is a dict with these fields:
+#   - type:          "llm" | "embedding"
+#   - publisher:     string (e.g. "google", "qwen")
+#   - key:           string (unique identifier, used in API calls)
+#   - display_name:  string (human-readable)
+#   - architecture:  string | null (e.g. "llama", "mistral"; absent for embeddings)
+#   - quantization:  dict | null  {"name": str, "bits_per_weight": float}
+#   - size_bytes:    number
+#   - params_string: string | null (e.g. "7B")
+#   - loaded_instances: list — non-empty if actively loaded in VRAM
+#   - max_context_length: number (token limit)
+#   - format:        "gguf" | "mlx" | null
+#   - capabilities:  dict with these possible keys:
+#       - vision:            bool
+#       - trained_for_tool_use: bool
+#       - reasoning:  see reasoning formats below
+#
+# reasoning field formats (all possible variations observed from LM Studio):
+#   1. bool True/False             → simple toggle support
+#   2. {"type": "toggle"}          → explicit toggle (on/off)
+#   3. {"type": "effort"}          → effort-style (no off, level from config)
+#   4. ["low", "medium", "high"]   → list of allowed string values
+#   5. {"allowed_options": [...], "default": ...}  → named list with default
+#   6. {"type": "list", "values": [...]}            → named list
+#   7. {"allowed_options": ["on"]}                   → single-option list (must send "on")
+#   8. {"allowed_options": ["off", "on"]}            → toggle-style list
+#   9. Absent from capabilities dict entirely         → no reasoning support
+#
+# Example model dict:
+#   {
+#     "type": "llm",
+#     "publisher": "google",
+#     "key": "google/gemma-4-12b",
+#     "display_name": "Gemma 4 12B",
+#     "architecture": "llama",
+#     "quantization": {"name": "Q4_K_M", "bits_per_weight": 4.0},
+#     "size_bytes": 8234567890,
+#     "params_string": "12B",
+#     "loaded_instances": ["instance_id_1"],
+#     "max_context_length": 262144,
+#     "format": "gguf",
+#     "capabilities": {
+#       "vision": True,
+#       "trained_for_tool_use": True,
+#       "reasoning": {"allowed_options": ["off", "on"], "default": "on"}
+#     }
+#   }
+
+
+# ============================================================================
 # Model persistence: remember last loaded model per (host, port)
 # ============================================================================
 # LM Studio may auto-unload models after use (JIT auto-unload). When no model

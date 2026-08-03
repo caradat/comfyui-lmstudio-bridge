@@ -179,40 +179,340 @@ class LMStudioBridgeNode(io.ComfyNode):
             model_key=model_key,
         )
 
+    # ------------------------------------------------------------------
+    # Private helpers – each returns data or error according to contract
+    # ------------------------------------------------------------------
+
     @classmethod
-    def execute(
-        cls,
-        images=None,
-        prompt="",
-        system_prompt="",
-        previous_response_id="",
-        bypass=False,
-        host="localhost",
-        port=1234,
-        timeout_seconds=600,
-        api_token="",
-        config=None,
-        max_image_dimension=2048,
-        debug=False,
-    ) -> io.NodeOutput:
-        # 1. Normalize string inputs to prevent None/False issues
+    def _normalize_inputs(cls, prompt, system_prompt, previous_response_id,
+                          host, api_token, config, debug):
+        """Normalize all string inputs and resolve config/model_key.
+
+        Returns: (prompt, system_prompt, previous_response_id, host, api_token, cfg, model_key)
+        """
         prompt = (prompt or "").strip()
         system_prompt = (system_prompt or "You are a helpful AI assistant.").strip()
         previous_response_id = (previous_response_id or "").strip()
         host = (host or DEFAULT_HOST).strip()
         api_token = str(api_token).strip() if api_token and api_token is not False else ""
 
-        # Resolve config — may be None if Model Config node not connected
         cfg = cls._resolve_config(config)
+        model_key = (cfg.model_key or "").strip() if cfg is not None else ""
+        # No debug output here – configuration logging is done once in _build_payload
+        return prompt, system_prompt, previous_response_id, host, api_token, cfg, model_key
 
-        # model_key from config takes priority; fallback to empty string
-        if cfg is not None:
-            model_key = (cfg.model_key or "").strip()
+    @classmethod
+    def _parse_image_batch(cls, images) -> list[torch.Tensor]:
+        """Convert any valid image input into a list of tensors."""
+        if images is None:
+            return []
+        if isinstance(images, torch.Tensor):
+            return [images[i] for i in range(images.shape[0])]
+        if isinstance(images, list):
+            return images
+        return [images]
+
+    @classmethod
+    def _handle_bypass_mode(cls, images, prompt, system_prompt, previous_response_id, debug):
+        """Return a bypass NodeOutput that passes inputs directly to outputs."""
+        if debug:
+            print("[LM Studio Bridge] Bypass mode enabled - passing inputs directly to outputs")
+        response_id = previous_response_id if previous_response_id else "none"
+        return io.NodeOutput(
+            images,
+            prompt,
+            "Bypass mode enabled",
+            response_id,
+            ui=ui.PreviewText(
+                f"Bypass Mode:\nPrompt: {prompt}\n\nSystem Prompt: {system_prompt}\n\nResponse ID: {response_id}",
+                cls=cls,
+            ),
+        )
+
+    @classmethod
+    def _validate_inputs(cls, port, timeout_seconds, host, model_key) -> str | None:
+        """Validate common inputs; return error string or None if OK."""
+        result = validate_common_inputs(port, timeout_seconds, host, model_key)
+        # validate_common_inputs returns True on success; convert to None
+        return None if result is True else result
+
+    @classmethod
+    def _resolve_model(cls, model_key, host, port, api_token, debug):
+        """Determine effective model key and fetch/cache model list.
+
+        Returns: (effective_model, models_list, error)
+        """
+        models_list = None
+        if model_key:
+            # Explicit model: verify it exists
+            if debug:
+                print(f"[LM Studio Bridge] Using explicitly specified model: {model_key}")
+            models_list, error = fetch_models_list(host, port, api_token, debug)
+            if error:
+                # fetch error is treated as fatal here
+                return model_key, models_list, error
+            valid_keys = [m.get("key") for m in models_list if isinstance(m, dict)]
+            if debug:
+                print("[LM Studio Bridge] DEBUG: === All models from LM Studio ===")
+                for m in models_list:
+                    if isinstance(m, dict):
+                        mkey = m.get("key", "unknown")
+                        mname = m.get("display_name", "")
+                        mtype = m.get("type", "unknown")
+                        loaded = len(m.get("loaded_instances", []))
+                        ctx = m.get("max_context_length", "N/A")
+                        caps = m.get("capabilities", {})
+                        print(
+                            f"  [{mtype}] key={mkey} name={mname} "
+                            f"loaded_instances={loaded} max_context={ctx} capabilities={caps!r}"
+                        )
+                print("[LM Studio Bridge] DEBUG: === End of models list ===")
+            if model_key not in valid_keys:
+                error_msg = (
+                    f"Error: Model key '{model_key}' not found in LM Studio. "
+                    f"Available models: {', '.join(valid_keys)}"
+                )
+                return model_key, models_list, error_msg
+            return model_key, models_list, None
+
+        # Auto-detect: get_effective_model returns (model_id, error, models_list)
+        effective_model, error, models_list = get_effective_model(
+            host, port, model_key, api_token, debug
+        )
+        # Reorder to (effective_model, models_list, error)
+        if debug and models_list:
+            print("[LM Studio Bridge] DEBUG: === All models from LM Studio ===")
+            for m in models_list:
+                if isinstance(m, dict):
+                    mkey = m.get("key", "unknown")
+                    mname = m.get("display_name", "")
+                    mtype = m.get("type", "unknown")
+                    loaded = len(m.get("loaded_instances", []))
+                    ctx = m.get("max_context_length", "N/A")
+                    caps = m.get("capabilities", {})
+                    print(
+                        f"  [{mtype}] key={mkey} name={mname} "
+                        f"loaded_instances={loaded} max_context={ctx} capabilities={caps!r}"
+                    )
+            print("[LM Studio Bridge] DEBUG: === End of models list ===")
+        return effective_model, models_list, error
+
+    @classmethod
+    def _get_model_capabilities(cls, effective_model, host, port, api_token, debug, models_list):
+        """Retrieve model capabilities; never raises, returns empty dict on error."""
+        capabilities, error = get_model_capabilities(
+            host, port, effective_model, api_token, debug, models_list
+        )
+        if error:
+            print(f"[LM Studio Bridge] {error}")
+            return {}
+        if debug and capabilities:
+            print("[LM Studio Bridge] DEBUG: === Model capabilities for '{effective_model}' ===")
+            for cap_key, cap_val in capabilities.items():
+                print(f"  {cap_key}: {cap_val!r}")
+            print("[LM Studio Bridge] DEBUG: === End of model capabilities ===")
+        return capabilities
+
+    @classmethod
+    def _process_images(cls, image_list, model_capabilities, effective_model, debug, max_image_dimension):
+        """Process image tensors into base64 strings and verify vision support.
+
+        Returns: (processed_images, error)
+        """
+        processed = []
+        for img in image_list:
+            img_b64, img_mime = process_image(img, debug, max_image_dimension)
+            if img_b64 is None or img_mime is None:
+                return None, "Image processing failed"
+            processed.append((img_b64, img_mime))
+
+        # Vision capability check
+        if processed and model_capabilities:
+            if not model_capabilities.get("vision", False):
+                error_msg = (
+                    f"Error: The model '{effective_model}' does not support image input. "
+                    f"Please use a vision-capable model (e.g., with `capabilities.vision == true`) "
+                    f"or send text-only prompts."
+                )
+                if debug:
+                    print(f"[LM Studio Bridge] {error_msg}")
+                return None, error_msg
+
+        return processed, None
+
+    @classmethod
+    def _build_input_data(cls, prompt, processed_images):
+        """Build the 'input' list for the LM Studio API payload."""
+        input_data = [{"type": "text", "content": prompt}]
+        for img_b64, img_mime in processed_images:
+            input_data.append(
+                {"type": "image", "data_url": f"data:{img_mime};base64,{img_b64}"}
+            )
+        return input_data
+
+    @classmethod
+    def _resolve_reasoning_value(cls, model_capabilities, cfg, debug):
+        """Determines the reasoning parameter value based on model capabilities and config.
+
+        Supports all reasoning formats documented in models.py:
+          1. True/False (bool)                  → toggle on/off
+          2. {"type": "toggle"}                 → toggle on/off
+          3. {"type": "effort"}                 → effort (level from reasoning_level)
+          4. ["low", "medium", "high"]          → list of allowed values
+          5. {"allowed_options": [...], "default": ...}  → named list with default
+          6. {"type": "list", "values": [...]}  → named list
+          7. {"allowed_options": ["on"]}        → single mandatory value (no toggle)
+          8. {"allowed_options": ["off", "on"]} → toggle-style list
+          9. Absent from capabilities           → no reasoning support
+
+        Returns a string value for the payload, or None (parameter not sent).
+        """
+        # --- No config or reasoning not configured ---
+        if cfg is None or cfg.reasoning_enabled is None:
+            return None
+
+        # --- Model does not support reasoning at all ---
+        if not model_capabilities or not model_capabilities.get("reasoning"):
+            return None
+
+        reasoning_info = model_capabilities["reasoning"]
+
+        # --- Categorise the format ---
+        if isinstance(reasoning_info, bool):
+            rtype = "toggle"
+        elif isinstance(reasoning_info, list):
+            rtype = "list"
+        elif isinstance(reasoning_info, dict):
+            explicit_type = reasoning_info.get("type")
+            if explicit_type in ("toggle", "effort"):
+                rtype = explicit_type
+            elif explicit_type == "list":
+                rtype = "list_with_values"
+            elif "allowed_options" in reasoning_info:
+                rtype = "allowed_options"
+            else:
+                # Unknown dict, fall back to toggle (safe)
+                if debug:
+                    print(
+                        "[LM Studio Bridge] Unknown reasoning capability format, "
+                        "falling back to toggle behavior."
+                    )
+                rtype = "toggle"
         else:
-            model_key = ""
+            rtype = "toggle"
 
         if debug:
-            if cfg is not None:
+            print(f"[LM Studio Bridge] Reasoning format: {rtype} (raw: {reasoning_info!r})")
+
+        # --- Helper: extract list of allowed values ---
+        def _get_allowed_values(info):
+            if isinstance(info, list):
+                return info
+            if isinstance(info, dict):
+                return info.get("allowed_options") or info.get("values") or []
+            return []
+
+        # --- Case: reasoning disabled by user ---
+        if cfg.reasoning_enabled is False:
+            # Only send 'off' if the model explicitly accepts it
+            if rtype == "toggle":
+                return "off"
+            if rtype == "allowed_options":
+                allowed = _get_allowed_values(reasoning_info)
+                if allowed and "off" in allowed:
+                    return "off"
+            # For effort, list, and other non-toggle formats, omit parameter
+            if debug:
+                print(
+                    "[LM Studio Bridge] Reasoning disabled, but model does not support 'off'. "
+                    "Skipping reasoning parameter."
+                )
+            return None
+
+        # --- Reasoning enabled: select appropriate value ---
+        if rtype == "toggle":
+            return "on"
+
+        if rtype == "effort":
+            level = cfg.reasoning_level
+            if level and level not in ("on", "off"):
+                return level
+            if debug and level in ("on", "off"):
+                print(
+                    f"[LM Studio Bridge] Effort model: invalid level '{level}', "
+                    f"falling back to 'low'."
+                )
+            return "low"
+
+        # List (explicit array of strings), list_with_values, or allowed_options
+        if rtype in ("list", "list_with_values", "allowed_options"):
+            allowed = _get_allowed_values(reasoning_info)
+            if not allowed:
+                return None
+
+            # If the allowed list contains only 'on' (single mandatory value),
+            # we must send that value — treat as non-toggle.
+            if len(allowed) == 1 and allowed[0] == "on":
+                return "on"
+
+            # Prefer user-selected level if present and valid
+            if cfg.reasoning_level and cfg.reasoning_level in allowed:
+                return cfg.reasoning_level
+
+            # Use model's default if available
+            if isinstance(reasoning_info, dict):
+                default_val = reasoning_info.get("default")
+                if default_val and default_val in allowed:
+                    if debug:
+                        print(f"[LM Studio Bridge] Using model default: {default_val}")
+                    return default_val
+
+            # Fall back to first supported value
+            fallback = allowed[0]
+            if debug:
+                print(
+                    f"[LM Studio Bridge] Reasoning level not specified or invalid, "
+                    f"using first supported value: {fallback}"
+                )
+            return fallback
+
+        # --- Unknown type — safe toggle fallback ---
+        if debug:
+            print(f"[LM Studio Bridge] Unknown reasoning type '{rtype}', falling back to toggle.")
+        return "on" if cfg.reasoning_enabled else "off"
+
+    @classmethod
+    def _build_payload(cls, effective_model, input_data, system_prompt, cfg,
+                       previous_response_id, model_capabilities, debug):
+        """Assemble the full JSON payload for the chat completion request."""
+        payload = {
+            "model": effective_model,
+            "input": input_data,
+            "system_prompt": system_prompt,
+        }
+
+        if cfg is not None:
+            # Add sampling parameters only when explicitly set
+            if cfg.temperature is not None:
+                payload["temperature"] = cfg.temperature
+            if cfg.top_p is not None:
+                payload["top_p"] = cfg.top_p
+            if cfg.top_k is not None:
+                payload["top_k"] = cfg.top_k
+            if cfg.repeat_penalty is not None:
+                payload["repeat_penalty"] = cfg.repeat_penalty
+            if cfg.max_output_tokens is not None:
+                payload["max_output_tokens"] = cfg.max_output_tokens
+
+            # Reasoning parameter
+            reasoning_value = cls._resolve_reasoning_value(
+                model_capabilities, cfg, debug
+            )
+            if reasoning_value is not None:
+                payload["reasoning"] = reasoning_value
+
+            # One-time config debug (full vs simple)
+            if debug:
                 non_none_params = sum(
                     1
                     for v in [
@@ -232,239 +532,40 @@ class LMStudioBridgeNode(io.ComfyNode):
                     )
                 else:
                     print(
-                        f"[LM Studio Bridge] Using simple config. "
-                        f"Unset fields will use server defaults."
+                        "[LM Studio Bridge] Using simple config. "
+                        "Unset fields will use server defaults."
                     )
-            else:
-                print("[LM Studio Bridge] No config node connected. Using LM Studio defaults for sampling parameters.")
 
-        # Parse image batch
-        if images is not None:
-            if isinstance(images, torch.Tensor):
-                image_list = [images[i] for i in range(images.shape[0])]
-            elif isinstance(images, list):
-                image_list = images
-            else:
-                image_list = [images]
-        else:
-            image_list = []
-
-        debug = bool(debug)
-
-        # 2. Bypass mode: pass inputs directly to outputs without API call
-        if bypass:
-            if debug:
-                print("[LM Studio Bridge] Bypass mode enabled - passing inputs directly to outputs")
-            return io.NodeOutput(
-                images,
-                prompt,
-                "Bypass mode enabled",
-                previous_response_id if previous_response_id else "none",
-                ui=ui.PreviewText(
-                    f"Bypass Mode:\nPrompt: {prompt}\n\nSystem Prompt: {system_prompt}\n\nResponse ID: {previous_response_id if previous_response_id else 'none'}",
-                    cls=cls,
-                ),
-            )
-
-        # 3. Validate common inputs
-        validation_result = validate_common_inputs(port, timeout_seconds, host, model_key)
-        if validation_result is not True:
-            return io.NodeOutput(
-                images,
-                validation_result,
-                "",
-                "",
-                ui=ui.PreviewText(validation_result, cls=cls),
-            )
-
-        # 4. Determine which model to use
-        # Single GET /models per execution cycle: the fetched list is passed through
-        # the call chain (get_effective_model / fetch_models_list → ensure_model_loaded →
-        # get_model_capabilities) to avoid redundant HTTP requests and state drift.
-        effective_model = model_key
-        cached_models_list = None
-
-        if model_key:
-            # Explicit model_key: validate it exists, capture models_list for later reuse
-            if debug:
-                print(f"[LM Studio Bridge] Using explicitly specified model: {model_key}")
-            cached_models_list, error = fetch_models_list(host, port, api_token, debug)
-            if not error:
-                valid_keys = [m.get("key") for m in cached_models_list if isinstance(m, dict)]
-                if model_key not in valid_keys:
-                    error_msg = f"Error: Model key '{model_key}' not found in LM Studio. Available models: {', '.join(valid_keys)}"
-                    return io.NodeOutput(
-                        images,
-                        error_msg,
-                        "",
-                        "",
-                        ui=ui.PreviewText(error_msg, cls=cls),
-                    )
-        else:
-            # Auto-detect: find the first loaded LLM, return (model_key, error, models_list)
-            effective_model, error, cached_models_list = get_effective_model(
-                host, port, model_key, api_token, debug
-            )
-            if error:
-                print(f"[LM Studio Bridge] {error}")
-                return io.NodeOutput(
-                    images,
-                    error,
-                    "",
-                    "",
-                    ui=ui.PreviewText(error, cls=cls),
-                )
-
-        if not model_key and effective_model:
-            model_key = effective_model
-
-        # 5. Get model capabilities (reuses cached_models_list — no extra HTTP call)
-        model_capabilities, error = get_model_capabilities(
-            host, port, effective_model, api_token, debug, cached_models_list
-        )
-        if error:
-            print(f"[LM Studio Bridge] {error}")
-        
-        if debug and model_capabilities:
-            reasoning_raw = model_capabilities.get("reasoning")
-            print(f"[LM Studio Bridge] DEBUG: raw reasoning capability = {reasoning_raw!r}")
-
-        # 6. Process images if present
-        processed_images = []
-        for img in image_list:
-            img_b64, img_mime = process_image(img, debug, max_image_dimension)
-            if img_b64 is None or img_mime is None:
-                return io.NodeOutput(
-                    images,
-                    "Image processing failed",
-                    "",
-                    "",
-                    ui=ui.PreviewText("Image processing failed", cls=cls),
-                )
-            processed_images.append((img_b64, img_mime))
-
-        # 6b. Check if model supports vision (images)
-        if processed_images and model_capabilities:
-            vision_supported = model_capabilities.get("vision", False)
-            if not vision_supported:
-                error_msg = (
-                    f"Error: The model '{effective_model}' does not support image input. "
-                    f"Please use a vision-capable model (e.g., with `capabilities.vision == true`) "
-                    f"or send text-only prompts."
-                )
-                if debug:
-                    print(f"[LM Studio Bridge] {error_msg}")
-                return io.NodeOutput(
-                    images,
-                    error_msg,
-                    "",
-                    "",
-                    ui=ui.PreviewText(error_msg, cls=cls),
-                )
-
-        # 7. Build input array for LM Studio API
-        input_data = [{"type": "text", "content": prompt}]
-        for img_b64, img_mime in processed_images:
-            input_data.append(
-                {"type": "image", "data_url": f"data:{img_mime};base64,{img_b64}"}
-            )
-
-        # 8. Prepare payload
-        payload = {
-            "model": effective_model,
-            "input": input_data,
-            "system_prompt": system_prompt,
-        }
-        if cfg is not None:
-            # Only send parameters that are not None — None values let
-            # LM Studio use its own server defaults.
-            if cfg.temperature is not None:
-                payload["temperature"] = cfg.temperature
-            if cfg.top_p is not None:
-                payload["top_p"] = cfg.top_p
-            if cfg.top_k is not None:
-                payload["top_k"] = cfg.top_k
-            if cfg.repeat_penalty is not None:
-                payload["repeat_penalty"] = cfg.repeat_penalty
-            if cfg.max_output_tokens is not None:
-                payload["max_output_tokens"] = cfg.max_output_tokens
-
-            # Reasoning: send only if reasoning_enabled is not None
-            # and model supports it.
-            #
-            # Model reasoning support types (from LM Studio capabilities):
-            #   "effort"  -> values are "low", "medium", "high" (no "on"/"off" toggle)
-            #   "toggle"  -> values are "on" / "off"
-            #   boolean   -> legacy models (reasoning: true) -> use "on"/"off"
-            #   list      -> array of supported values, e.g. ["low", "medium", "high"]
-            if (
-                cfg.reasoning_enabled is not None
-                and model_capabilities
-                and model_capabilities.get("reasoning")
-            ):
-                reasoning_info = model_capabilities["reasoning"]
-                reasoning_value = None
-                if isinstance(reasoning_info, dict):
-                    reasoning_type = reasoning_info.get("type", "toggle")
-                    if reasoning_type == "effort":
-                        # Effort-based models use level values directly.
-                        # Send the user's selected level (low/medium/high)
-                        # instead of the legacy "on" value.
-                        reasoning_value = (
-                            cfg.reasoning_level
-                            if cfg.reasoning_level
-                            and cfg.reasoning_level not in ("on", "off")
-                            else "low"
+                # Reasoning sending debug (the block that was previously duplicated)
+                if model_capabilities and model_capabilities.get("reasoning"):
+                    reasoning_info = model_capabilities["reasoning"]
+                    if isinstance(reasoning_info, dict):
+                        rtype = reasoning_info.get("type", "toggle")
+                    else:
+                        rtype = "toggle (boolean)"
+                    if reasoning_value is not None:
+                        print(
+                            f"[LM Studio Bridge] Model supports reasoning "
+                            f"(type={rtype}). Sending: reasoning={reasoning_value}"
                         )
-                    elif reasoning_type == "toggle":
-                        reasoning_value = "on" if cfg.reasoning_enabled else "off"
                     else:
-                        # Unknown type — default to toggle for compatibility
-                        reasoning_value = "on" if cfg.reasoning_enabled else "off"
-                elif isinstance(reasoning_info, list):
-                    # List of supported reasoning values, e.g. ["low", "medium", "high"]
-                    # Pick the first value (or user's selected level if it's in the list)
-                    if cfg.reasoning_level and cfg.reasoning_level in reasoning_info:
-                        reasoning_value = cfg.reasoning_level
-                    elif reasoning_info:
-                        reasoning_value = reasoning_info[0]  # e.g. "low"
-                    else:
-                        reasoning_value = None
+                        print(
+                            "[LM Studio Bridge] Model supports reasoning, "
+                            "but reasoning value could not be determined."
+                        )
                 else:
-                    # Legacy boolean reasoning support or other type -> use toggle
-                    reasoning_value = "on" if cfg.reasoning_enabled else "off"
-                
-                if debug:
-                    print(f"[LM Studio Bridge] DEBUG: reasoning type detected = {type(reasoning_info).__name__}, value={reasoning_value!r}")
-                
-                if reasoning_value is not None:
-                    payload["reasoning"] = reasoning_value
-
-            # Debug: log whether full config or simple config is used
-            non_none_params = sum(
-                1
-                for v in [
-                    cfg.temperature,
-                    cfg.top_p,
-                    cfg.top_k,
-                    cfg.repeat_penalty,
-                    cfg.max_output_tokens,
-                ]
-                if v is not None
-            )
-            if non_none_params >= 5:
+                    print(
+                        "[LM Studio Bridge] Model does not support reasoning. "
+                        "Parameter will not be sent."
+                    )
+        else:
+            if debug:
                 print(
-                    f"[LM Studio Bridge] Using full config: "
-                    f"temperature={cfg.temperature}, top_p={cfg.top_p}, "
-                    f"top_k={cfg.top_k}, max_output_tokens={cfg.max_output_tokens}"
-                )
-            else:
-                print(
-                    f"[LM Studio Bridge] Using simple config. "
-                    f"Unset fields will use server defaults."
+                    "[LM Studio Bridge] No config node connected. "
+                    "Using LM Studio defaults for sampling parameters."
                 )
 
-        # Conditionally include previous_response_id and set store
+        # Chat history/state controls
         if previous_response_id and previous_response_id.startswith("resp_"):
             payload["previous_response_id"] = previous_response_id
             payload["store"] = True
@@ -473,97 +574,71 @@ class LMStudioBridgeNode(io.ComfyNode):
         else:
             payload["store"] = False
 
-        if debug:
-            if model_capabilities and model_capabilities.get("reasoning"):
-                if cfg is not None:
-                    reasoning_info = model_capabilities["reasoning"]
-                    if isinstance(reasoning_info, dict):
-                        reasoning_type = reasoning_info.get("type", "toggle")
-                        if reasoning_type == "effort":
-                            debug_value = (
-                                cfg.reasoning_level
-                                if cfg.reasoning_level
-                                and cfg.reasoning_level not in ("on", "off")
-                                else "low"
-                            )
-                        else:
-                            debug_value = "on" if cfg.reasoning_enabled else "off"
-                    else:
-                        reasoning_type = "toggle (boolean)"
-                        debug_value = "on" if cfg.reasoning_enabled else "off"
-                    print(f"[LM Studio Bridge] Model supports reasoning (type={reasoning_type}). Sending: reasoning={debug_value}")
-                else:
-                    print("[LM Studio Bridge] Model supports reasoning, but no config node connected — not sending reasoning parameter.")
-            else:
-                print("[LM Studio Bridge] Model does not support reasoning. Parameter will not be sent.")
+        return payload
 
-        # 9. Ensure the model is loaded in LM Studio
-        # Pass cached_models_list so ensure_model_loaded can check loaded_instances
-        # without making another GET /models call. The module-level _model_loaded_cache
-        # in client.py prevents redundant POST /models/load calls within 60 seconds.
+    @classmethod
+    def _ensure_model_loaded(cls, effective_model, host, port, api_token, debug,
+                             timeout_seconds, models_list):
+        """Ensure the requested model is loaded; returns error string or None."""
         if debug:
             print(f"[LM Studio Bridge] Ensuring model '{effective_model}' is loaded...")
         try:
+            # The boolean return value is intentionally ignored (backward compatibility)
             ensure_model_loaded(
-                host, port, effective_model, api_token, debug, timeout=timeout_seconds,
-                models_list=cached_models_list,
+                host, port, effective_model, api_token, debug,
+                timeout=timeout_seconds, models_list=models_list,
             )
         except Exception as e:
             error_msg = f"Model loading failed: {e}"
             if debug:
                 print(f"[LM Studio Bridge] {error_msg}")
-            return io.NodeOutput(
-                images,
-                error_msg,
-                "",
-                "",
-                ui=ui.PreviewText(error_msg, cls=cls),
-            )
+            return error_msg
+        return None
 
-        # Brief pause to allow LM Studio to finalize model state
-        time.sleep(0.5)
-
-        # 10. Debug logging (truncated payload)
-        if debug:
-            debug_payload = copy.deepcopy(payload)
-            if "input" in debug_payload and isinstance(debug_payload["input"], list):
-                for item in debug_payload["input"]:
-                    if isinstance(item, dict) and item.get("type") == "text":
-                        content = item.get("content", "")
-                        if len(content) > 100:
-                            item["content"] = (
+    @classmethod
+    def _log_debug_payload(cls, payload):
+        """Print a truncated copy of the payload for debugging."""
+        debug_payload = copy.deepcopy(payload)
+        if "input" in debug_payload and isinstance(debug_payload["input"], list):
+            for item in debug_payload["input"]:
+                if isinstance(item, dict) and item.get("type") == "text":
+                    content = item.get("content", "")
+                    if len(content) > 100:
+                        item["content"] = (
                                 content[:50] + "...[TRUNCATED]..." + content[-50:]
-                            )
-                    elif isinstance(item, dict) and item.get("type") == "image":
-                        data_url = item.get("data_url", "")
-                        if len(data_url) > 100:
-                            item["data_url"] = (
+                        )
+                elif isinstance(item, dict) and item.get("type") == "image":
+                    data_url = item.get("data_url", "")
+                    if len(data_url) > 100:
+                        item["data_url"] = (
                                 data_url[:50] + "...[TRUNCATED]..." + data_url[-50:]
-                            )
-            print(f"[LM Studio Bridge] Payload: {debug_payload}")
+                        )
+        print(f"[LM Studio Bridge] Payload: {debug_payload}")
 
-        # 11. Build request headers
+    @classmethod
+    def _build_headers(cls, api_token):
+        """Build HTTP headers, optionally including Bearer auth."""
         headers = {"Content-Type": "application/json"}
         if api_token:
             headers["Authorization"] = f"Bearer {api_token}"
+        return headers
 
-        # 12. Send the request
-        data, error, status_code = send_chat_request(
+    @classmethod
+    def _send_chat_request(cls, host, port, payload, headers, timeout_seconds, debug):
+        """Send the request and ignore the unused status_code.
+
+        Returns: (data, error)
+        """
+        data, error, _ = send_chat_request(
             host, port, payload, headers, timeout_seconds, debug
         )
-        if error:
-            print(f"[LM Studio Bridge] {error}")
-            return io.NodeOutput(
-                images,
-                error,
-                "",
-                "",
-                ui=ui.PreviewText(error, cls=cls),
-            )
+        return data, error
 
-        # 13. Parse response
-        message_output = ""
+    @classmethod
+    def _parse_response(cls, images, data, debug):
+        """Extract message, reasoning and response_id from API response."""
         reasoning_output = ""
+        message_output = ""
         if "output" in data:
             for item in data["output"]:
                 if item.get("type") == "reasoning":
@@ -598,7 +673,8 @@ class LMStudioBridgeNode(io.ComfyNode):
         response_id = data.get("response_id", "")
         if not response_id and debug:
             print(
-                "[LM Studio Bridge] Warning: API did not return a response_id. Subsequent chat continuation may fail."
+                "[LM Studio Bridge] Warning: API did not return a response_id. "
+                "Subsequent chat continuation may fail."
             )
 
         return io.NodeOutput(
@@ -611,3 +687,96 @@ class LMStudioBridgeNode(io.ComfyNode):
                 cls=cls,
             ),
         )
+
+    @classmethod
+    def _error_output(cls, images, error_message):
+        """Create a NodeOutput carrying an error message."""
+        return io.NodeOutput(
+            images,
+            error_message,
+            "",
+            "",
+            ui=ui.PreviewText(error_message, cls=cls),
+        )
+
+    # ------------------------------------------------------------------
+    # Main execution orchestrator
+    # ------------------------------------------------------------------
+
+    @classmethod
+    def execute(
+            cls,
+            images=None,
+            prompt="",
+            system_prompt="",
+            previous_response_id="",
+            bypass=False,
+            host="localhost",
+            port=1234,
+            timeout_seconds=600,
+            api_token="",
+            config=None,
+            max_image_dimension=2048,
+            debug=False,
+    ) -> io.NodeOutput:
+        # Phase 1: Normalize inputs & parse image batch
+        prompt, system_prompt, previous_response_id, host, api_token, cfg, model_key = \
+            cls._normalize_inputs(prompt, system_prompt, previous_response_id, host, api_token, config, debug)
+        image_list = cls._parse_image_batch(images)
+        debug = bool(debug)
+
+        # Phase 2: Bypass mode
+        if bypass:
+            return cls._handle_bypass_mode(images, prompt, system_prompt, previous_response_id, debug)
+
+        # Phase 3: Input validation
+        error = cls._validate_inputs(port, timeout_seconds, host, model_key)
+        if error:
+            return cls._error_output(images, error)
+
+        # Phase 4: Model resolution
+        effective_model, models_list, error = cls._resolve_model(model_key, host, port, api_token, debug)
+        if error:
+            return cls._error_output(images, error)
+
+        # Phase 5: Model capabilities (non-fatal – returns {} on error)
+        model_capabilities = cls._get_model_capabilities(
+            effective_model, host, port, api_token, debug, models_list
+        )
+
+        # Phase 6: Process images
+        processed_images, error = cls._process_images(
+            image_list, model_capabilities, effective_model, debug, max_image_dimension
+        )
+        if error:
+            return cls._error_output(images, error)
+
+        # Phase 7: Build input data and full payload
+        input_data = cls._build_input_data(prompt, processed_images)
+        payload = cls._build_payload(
+            effective_model, input_data, system_prompt, cfg, previous_response_id,
+            model_capabilities, debug
+        )
+
+        # Phase 8: Ensure model is loaded (with brief post-load pause)
+        load_error = cls._ensure_model_loaded(
+            effective_model, host, port, api_token, debug, timeout_seconds, models_list
+        )
+        if load_error:
+            return cls._error_output(images, load_error)
+        time.sleep(0.5)
+
+        # Phase 9: Debug log of the request payload
+        if debug:
+            cls._log_debug_payload(payload)
+
+        # Phase 10: Send request
+        headers = cls._build_headers(api_token)
+        data, error = cls._send_chat_request(
+            host, port, payload, headers, timeout_seconds, debug
+        )
+        if error:
+            return cls._error_output(images, error)
+
+        # Phase 11: Parse and return the response
+        return cls._parse_response(images, data, debug)
