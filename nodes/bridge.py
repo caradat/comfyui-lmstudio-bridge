@@ -213,10 +213,28 @@ class LMStudioBridgeNode(io.ComfyNode):
 
         if debug:
             if cfg is not None:
-                print(
-                    f"[LM Studio Bridge] Using LM Studio Model Config: temperature={cfg.temperature}, "
-                    f"top_p={cfg.top_p}, top_k={cfg.top_k}, max_output_tokens={cfg.max_output_tokens}"
+                non_none_params = sum(
+                    1
+                    for v in [
+                        cfg.temperature,
+                        cfg.top_p,
+                        cfg.top_k,
+                        cfg.repeat_penalty,
+                        cfg.max_output_tokens,
+                    ]
+                    if v is not None
                 )
+                if non_none_params >= 5:
+                    print(
+                        f"[LM Studio Bridge] Using full config: "
+                        f"temperature={cfg.temperature}, top_p={cfg.top_p}, "
+                        f"top_k={cfg.top_k}, max_output_tokens={cfg.max_output_tokens}"
+                    )
+                else:
+                    print(
+                        f"[LM Studio Bridge] Using simple config. "
+                        f"Unset fields will use server defaults."
+                    )
             else:
                 print("[LM Studio Bridge] No config node connected. Using LM Studio defaults for sampling parameters.")
 
@@ -354,35 +372,66 @@ class LMStudioBridgeNode(io.ComfyNode):
             "system_prompt": system_prompt,
         }
         if cfg is not None:
-            payload["temperature"] = cfg.temperature
-            payload["top_p"] = cfg.top_p
-            payload["top_k"] = cfg.top_k
-            payload["repeat_penalty"] = cfg.repeat_penalty
-            payload["max_output_tokens"] = cfg.max_output_tokens
-            # Reasoning: send explicit value only if model supports it.
-            # Use the type field from capabilities to choose between
-            # effort levels (low/medium/high) and toggle (on/off).
-            if model_capabilities and model_capabilities.get("reasoning"):
+            # Only send parameters that are not None — None values let
+            # LM Studio use its own server defaults.
+            if cfg.temperature is not None:
+                payload["temperature"] = cfg.temperature
+            if cfg.top_p is not None:
+                payload["top_p"] = cfg.top_p
+            if cfg.top_k is not None:
+                payload["top_k"] = cfg.top_k
+            if cfg.repeat_penalty is not None:
+                payload["repeat_penalty"] = cfg.repeat_penalty
+            if cfg.max_output_tokens is not None:
+                payload["max_output_tokens"] = cfg.max_output_tokens
+
+            # Reasoning: send only if reasoning_enabled is not None
+            # and model supports it.
+            if (
+                cfg.reasoning_enabled is not None
+                and model_capabilities
+                and model_capabilities.get("reasoning")
+            ):
                 reasoning_info = model_capabilities["reasoning"]
                 reasoning_value = None
                 if isinstance(reasoning_info, dict):
                     if reasoning_info.get("type") == "effort":
                         reasoning_value = (
                             cfg.reasoning_level
-                            if cfg.reasoning_enabled
+                            if cfg.reasoning_level is not None
                             else "off"
                         )
                     elif reasoning_info.get("type") == "toggle":
-                        reasoning_value = (
-                            "on" if cfg.reasoning_enabled else "off"
-                        )
+                        reasoning_value = "on" if cfg.reasoning_enabled else "off"
                     else:
                         # Unknown type — default to toggle for compatibility
-                        reasoning_value = (
-                            "on" if cfg.reasoning_enabled else "off"
-                        )
+                        reasoning_value = "on" if cfg.reasoning_enabled else "off"
                 if reasoning_value is not None:
                     payload["reasoning"] = reasoning_value
+
+            # Debug: log whether full config or simple config is used
+            non_none_params = sum(
+                1
+                for v in [
+                    cfg.temperature,
+                    cfg.top_p,
+                    cfg.top_k,
+                    cfg.repeat_penalty,
+                    cfg.max_output_tokens,
+                ]
+                if v is not None
+            )
+            if non_none_params >= 5:
+                print(
+                    f"[LM Studio Bridge] Using full config: "
+                    f"temperature={cfg.temperature}, top_p={cfg.top_p}, "
+                    f"top_k={cfg.top_k}, max_output_tokens={cfg.max_output_tokens}"
+                )
+            else:
+                print(
+                    f"[LM Studio Bridge] Using simple config. "
+                    f"Unset fields will use server defaults."
+                )
 
         # Conditionally include previous_response_id and set store
         if previous_response_id and previous_response_id.startswith("resp_"):

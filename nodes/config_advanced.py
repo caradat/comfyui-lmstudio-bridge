@@ -5,7 +5,7 @@ from comfy_api.latest import io
 from ..core.types import LMSConfig, LMS_CONFIG
 
 
-class LMStudioModelConfigNode(io.ComfyNode):
+class LMStudioConfigAdvancedNode(io.ComfyNode):
     """Gathers model selection and sampling parameters into a single LMS_CONFIG object.
 
     This node does NOT make network requests. It only aggregates settings
@@ -15,8 +15,8 @@ class LMStudioModelConfigNode(io.ComfyNode):
     @classmethod
     def define_schema(cls) -> io.Schema:
         return io.Schema(
-            node_id="caradat.LMStudioModelConfig",
-            display_name="LM Studio Model Config",
+            node_id="caradat.LMStudioConfigAdvanced",
+            display_name="LM Studio Config (Advanced)",
             category="caradat",
             description="Collects model selection and sampling parameters into a single LMS_CONFIG object.",
             inputs=[
@@ -89,8 +89,8 @@ class LMStudioModelConfigNode(io.ComfyNode):
             outputs=[
                 LMS_CONFIG.Output(
                     id="config",
-                    display_name="Model Config",
-                    tooltip="Configuration from LM Studio Model Config node",
+                    display_name="Config (Advanced)",
+                    tooltip="Advanced configuration with full sampling parameters",
                 ),
             ],
         )

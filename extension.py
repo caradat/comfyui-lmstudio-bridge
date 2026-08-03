@@ -2,7 +2,12 @@
 
 from comfy_api.latest import ComfyExtension, io
 
-from .nodes import LMStudioBridgeNode, LMStudioUnloadModels, LMStudioModelConfigNode
+from .nodes import (
+    LMStudioBridgeNode,
+    LMStudioUnloadModels,
+    LMStudioConfigAdvancedNode,
+    LMStudioConfigSimpleNode,
+)
 
 
 class LMStudioBridgeExtension(ComfyExtension):
@@ -12,5 +17,6 @@ class LMStudioBridgeExtension(ComfyExtension):
         return [
             LMStudioBridgeNode,
             LMStudioUnloadModels,
-            LMStudioModelConfigNode,
+            LMStudioConfigAdvancedNode,
+            LMStudioConfigSimpleNode,
         ]

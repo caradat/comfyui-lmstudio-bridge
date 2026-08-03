@@ -2,6 +2,12 @@
 
 from .bridge import LMStudioBridgeNode
 from .unload import LMStudioUnloadModels
-from .model_config import LMStudioModelConfigNode
+from .config_advanced import LMStudioConfigAdvancedNode
+from .config_simple import LMStudioConfigSimpleNode
 
-__all__ = ["LMStudioBridgeNode", "LMStudioUnloadModels", "LMStudioModelConfigNode"]
+__all__ = [
+    "LMStudioBridgeNode",
+    "LMStudioUnloadModels",
+    "LMStudioConfigAdvancedNode",
+    "LMStudioConfigSimpleNode",
+]
