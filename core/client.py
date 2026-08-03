@@ -282,6 +282,7 @@ def send_chat_request(
     debug: bool = False,
     max_retries: int = 2,
     progress_callback=None,
+    start_progress: float = 0.0,
 ) -> tuple[dict | None, str | None, int]:
     """Send a chat request to the LM Studio API with retry logic for 400 errors.
 
@@ -309,6 +310,11 @@ def send_chat_request(
         debug: Whether to print debug messages.
         max_retries: Maximum number of retry attempts for 400 errors.
         progress_callback: Optional callable(progress: float, status: str).
+        start_progress: Minimum progress value to clamp SSE events against.
+            This prevents the progress bar from jumping backward when SSE
+            re-emits model_load.* events after preloading has already
+            advanced the progress bar (e.g., to 1.0 from
+            preload_model_with_progress confirmation).
 
     Returns:
         A tuple of (data dict or None, error_message or None, status_code int).
@@ -471,6 +477,14 @@ def send_chat_request(
                             else:
                                 error_event = {"message": data_str}
                             break
+
+                        # Clamp progress against start_progress to prevent the
+                        # progress bar from jumping backward when SSE events
+                        # re-emit model_load.* / prompt_processing.* phases
+                        # after preloading has already advanced the bar.
+                        last_progress = max(last_progress, start_progress)
+                        # Safety clamp: never exceed 1.0
+                        last_progress = min(last_progress, 1.0)
 
                         # Report progress for all events
                         progress_callback(last_progress, last_status)

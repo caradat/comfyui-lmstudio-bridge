@@ -41,6 +41,16 @@ def _progress_callback(progress: float, status: str) -> None:
         _last_progress["status"] = status
 
 
+def _get_progress() -> float:
+    """Return the current progress value for clamping SSE events.
+
+    Used by send_chat_request to prevent the progress bar from
+    jumping backward when SSE re-emits model_load phases after
+    preloading has already advanced the bar.
+    """
+    return _last_progress["progress"]
+
+
 class LMStudioBridgeNode(io.ComfyNode):
     """Integrates with LM Studio's REST API for local LLM inference."""
 
@@ -713,11 +723,13 @@ class LMStudioBridgeNode(io.ComfyNode):
         timeout_seconds,
         debug,
         progress_callback=None,
+        start_progress=0.0,
     ):
         """Send the request and ignore the unused status_code.
 
         Args:
             progress_callback: Optional callable for progress reporting.
+            start_progress: Minimum progress value to clamp SSE events against.
 
         Returns: (data, error)
         """
@@ -729,6 +741,7 @@ class LMStudioBridgeNode(io.ComfyNode):
             timeout_seconds,
             debug,
             progress_callback=progress_callback,
+            start_progress=start_progress,
         )
         return data, error
 
@@ -895,7 +908,21 @@ class LMStudioBridgeNode(io.ComfyNode):
         )
         if load_error:
             return cls._error_output(images, load_error)
-        time.sleep(0.5)
+
+        # Heartbeat during the 0.5s delay after model load to keep the
+        # progress bar visually alive (LM Studio needs ~0.5s to finalise
+        # model state after ensure_model_loaded completes).
+        # Clamp to 0.95 max so SSE events can smoothly carry the bar to 1.0
+        # without overshooting (e.g. 0.95 + 0.05 ticks would exceed 1.0).
+        heartbeat_interval = 0.1
+        heartbeat_count = 0
+        while heartbeat_count < 5:
+            _last_progress["progress"] = min(_last_progress["progress"] + 0.05, 0.95)
+            _api_sync.execution.set_progress(
+                value=_last_progress["progress"], max_value=1.0
+            )
+            time.sleep(heartbeat_interval)
+            heartbeat_count += 1
 
         # Phase 9: Debug log of the request payload
         if debug:
@@ -904,7 +931,14 @@ class LMStudioBridgeNode(io.ComfyNode):
         # Phase 10: Send request with progress tracking
         headers = cls._build_headers(api_token)
         data, error = cls._send_chat_request(
-            host, port, payload, headers, timeout_seconds, debug, _progress_callback
+            host,
+            port,
+            payload,
+            headers,
+            timeout_seconds,
+            debug,
+            progress_callback=_progress_callback,
+            start_progress=_get_progress(),
         )
         if error:
             return cls._error_output(images, error)
