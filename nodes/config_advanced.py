@@ -75,7 +75,7 @@ class LMStudioConfigAdvancedNode(io.ComfyNode):
                     id="reasoning_enabled",
                     default=False,
                     display_name="Enable Reasoning",
-                    tooltip="Enable reasoning output from the model",
+                    tooltip="Enable reasoning output; level is controlled by Reasoning Level dropdown (low/medium/high)",
                 ),
                 io.Combo.Input(
                     id="reasoning_level",
@@ -83,7 +83,7 @@ class LMStudioConfigAdvancedNode(io.ComfyNode):
                     default="low",
                     advanced=True,
                     display_name="Reasoning Level",
-                    tooltip="Depth of reasoning (reserved for future API support)",
+                    tooltip="Depth of reasoning effort (applied when model supports effort-based reasoning)",
                 ),
             ],
             outputs=[

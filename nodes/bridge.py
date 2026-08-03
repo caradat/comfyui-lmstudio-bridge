@@ -324,6 +324,10 @@ class LMStudioBridgeNode(io.ComfyNode):
         )
         if error:
             print(f"[LM Studio Bridge] {error}")
+        
+        if debug and model_capabilities:
+            reasoning_raw = model_capabilities.get("reasoning")
+            print(f"[LM Studio Bridge] DEBUG: raw reasoning capability = {reasoning_raw!r}")
 
         # 6. Process images if present
         processed_images = []
@@ -387,6 +391,12 @@ class LMStudioBridgeNode(io.ComfyNode):
 
             # Reasoning: send only if reasoning_enabled is not None
             # and model supports it.
+            #
+            # Model reasoning support types (from LM Studio capabilities):
+            #   "effort"  -> values are "low", "medium", "high" (no "on"/"off" toggle)
+            #   "toggle"  -> values are "on" / "off"
+            #   boolean   -> legacy models (reasoning: true) -> use "on"/"off"
+            #   list      -> array of supported values, e.g. ["low", "medium", "high"]
             if (
                 cfg.reasoning_enabled is not None
                 and model_capabilities
@@ -395,17 +405,38 @@ class LMStudioBridgeNode(io.ComfyNode):
                 reasoning_info = model_capabilities["reasoning"]
                 reasoning_value = None
                 if isinstance(reasoning_info, dict):
-                    if reasoning_info.get("type") == "effort":
+                    reasoning_type = reasoning_info.get("type", "toggle")
+                    if reasoning_type == "effort":
+                        # Effort-based models use level values directly.
+                        # Send the user's selected level (low/medium/high)
+                        # instead of the legacy "on" value.
                         reasoning_value = (
                             cfg.reasoning_level
-                            if cfg.reasoning_level is not None
-                            else "off"
+                            if cfg.reasoning_level
+                            and cfg.reasoning_level not in ("on", "off")
+                            else "low"
                         )
-                    elif reasoning_info.get("type") == "toggle":
+                    elif reasoning_type == "toggle":
                         reasoning_value = "on" if cfg.reasoning_enabled else "off"
                     else:
                         # Unknown type — default to toggle for compatibility
                         reasoning_value = "on" if cfg.reasoning_enabled else "off"
+                elif isinstance(reasoning_info, list):
+                    # List of supported reasoning values, e.g. ["low", "medium", "high"]
+                    # Pick the first value (or user's selected level if it's in the list)
+                    if cfg.reasoning_level and cfg.reasoning_level in reasoning_info:
+                        reasoning_value = cfg.reasoning_level
+                    elif reasoning_info:
+                        reasoning_value = reasoning_info[0]  # e.g. "low"
+                    else:
+                        reasoning_value = None
+                else:
+                    # Legacy boolean reasoning support or other type -> use toggle
+                    reasoning_value = "on" if cfg.reasoning_enabled else "off"
+                
+                if debug:
+                    print(f"[LM Studio Bridge] DEBUG: reasoning type detected = {type(reasoning_info).__name__}, value={reasoning_value!r}")
+                
                 if reasoning_value is not None:
                     payload["reasoning"] = reasoning_value
 
@@ -446,11 +477,21 @@ class LMStudioBridgeNode(io.ComfyNode):
             if model_capabilities and model_capabilities.get("reasoning"):
                 if cfg is not None:
                     reasoning_info = model_capabilities["reasoning"]
-                    if isinstance(reasoning_info, dict) and reasoning_info.get("type") == "effort":
-                        debug_value = cfg.reasoning_level if cfg.reasoning_enabled else "off"
+                    if isinstance(reasoning_info, dict):
+                        reasoning_type = reasoning_info.get("type", "toggle")
+                        if reasoning_type == "effort":
+                            debug_value = (
+                                cfg.reasoning_level
+                                if cfg.reasoning_level
+                                and cfg.reasoning_level not in ("on", "off")
+                                else "low"
+                            )
+                        else:
+                            debug_value = "on" if cfg.reasoning_enabled else "off"
                     else:
+                        reasoning_type = "toggle (boolean)"
                         debug_value = "on" if cfg.reasoning_enabled else "off"
-                    print(f"[LM Studio Bridge] Model supports reasoning (type={reasoning_info if isinstance(reasoning_info, dict) else 'unknown'}). Sending: reasoning={debug_value}")
+                    print(f"[LM Studio Bridge] Model supports reasoning (type={reasoning_type}). Sending: reasoning={debug_value}")
                 else:
                     print("[LM Studio Bridge] Model supports reasoning, but no config node connected — not sending reasoning parameter.")
             else:
