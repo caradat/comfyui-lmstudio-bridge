@@ -238,7 +238,7 @@ def preload_model(
         False on failure.
     """
     url = f"http://{host}:{port}" + MODELS_LOAD_ENDPOINT
-    payload = {"model": model_key}
+    payload = {"model": model_key, "echo_load_config": True}
     headers = {"Content-Type": "application/json"}
     if api_token:
         headers["Authorization"] = f"Bearer {api_token}"
