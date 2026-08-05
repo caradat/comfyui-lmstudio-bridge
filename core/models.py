@@ -43,6 +43,7 @@ This module does NOT:
 """
 
 import time
+from typing import Any
 import requests
 from collections.abc import Callable
 
@@ -118,6 +119,29 @@ from .client import (
 # This is BUSINESS LOGIC (not a cache), so it lives in models.py, not client.py.
 _last_loaded_model: dict[tuple[str, int], str | None] = {}
 
+# Metadata cache: (host, port, model_key) -> full response from /models/load
+_MODEL_LOAD_CACHE: dict[tuple[str, int, str], dict] = {}
+
+
+def get_model_metadata(
+    host: str, port: int, model_key: str
+) -> dict | None:
+    """Return the cached load metadata for a model, or None.
+
+    The metadata includes ``instance_id``, ``load_time_seconds``, and
+    ``load_config`` from the LM Studio ``POST /api/v1/models/load`` response.
+
+    Args:
+        host: The server host.
+        port: The server port.
+        model_key: The model identifier.
+
+    Returns:
+        Metadata dict or ``None`` if the model was never loaded through
+        this module.
+    """
+    return _MODEL_LOAD_CACHE.get((host, port, model_key))
+
 
 def preload_model_with_progress(
     host: str,
@@ -125,7 +149,9 @@ def preload_model_with_progress(
     model_key: str,
     api_token: str,
     debug: bool = False,
+    timeout: int = 300,
     progress_callback: Callable[[float, str], None] | None = None,
+    **load_params: Any,
 ) -> tuple[bool, str]:
     """Load a model and report progress via callback using polling confirmation.
 
@@ -145,7 +171,10 @@ def preload_model_with_progress(
         model_key: The model identifier to load.
         api_token: The API token for authentication.
         debug: Whether to print debug messages.
+        timeout: Request timeout in seconds (default 300).
         progress_callback: Optional callable(progress: float, status: str) for UI updates.
+        **load_params: Optional keyword arguments forwarded to the LM Studio
+            /models/load endpoint (e.g. context_length, flash_attention).
 
     Returns:
         A tuple of (success_bool, final_status_message).
@@ -153,10 +182,10 @@ def preload_model_with_progress(
     # Step 1: Send POST /models/load (no SSE support)
     if progress_callback:
         if debug:
-            print(f"[LM Studio Model Loader] Starting model load for '{model_key}'...")
+            print(f"[LM Studio Load Model] Starting model load for '{model_key}'...")
 
-    sse_progress, sse_status, sse_success = load_model_with_progress(
-        host, port, model_key, api_token, debug
+    sse_progress, sse_status, sse_success, load_response = load_model_with_progress(
+        host, port, model_key, api_token, debug, timeout=timeout, **load_params
     )
 
     # Report initial progress (0.4) — cap at 0.5 so SSE can clamp and
@@ -180,9 +209,26 @@ def preload_model_with_progress(
                     ):
                         if progress_callback:
                             progress_callback(0.5, "Model loaded and confirmed")
+
+                        # Save load metadata to cache
+                        if load_response is not None:
+                            _MODEL_LOAD_CACHE[(host, port, model_key)] = load_response
+                            if debug:
+                                _instance_id = load_response.get("instance_id", "N/A")
+                                _load_time = load_response.get("load_time_seconds", "N/A")
+                                _ctx_len = load_response.get("load_config", {}).get(
+                                    "context_length", "N/A"
+                                )
+                                print(
+                                    f"[LM Studio Bridge] Metadata cached: "
+                                    f"instance_id={_instance_id}, "
+                                    f"load_time={_load_time}s, "
+                                    f"context_length={_ctx_len}"
+                                )
+
                         if debug:
                             print(
-                                f"[LM Studio Model Loader] Model '{model_key}' confirmed after {poll + 1} poll(s)."
+                                f"[LM Studio Load Model] Model '{model_key}' confirmed after {poll + 1} poll(s)."
                             )
                         return True, f"Model '{model_key}' loaded successfully."
 
@@ -193,12 +239,14 @@ def preload_model_with_progress(
                 progress_callback(interim_progress, "Confirming load...")
             if debug:
                 print(
-                    f"[LM Studio Model Loader] Waiting for confirmation (attempt {poll + 1}/{poll_attempts})"
+                    f"[LM Studio Load Model] Waiting for confirmation (attempt {poll + 1}/{poll_attempts})"
                 )
             time.sleep(poll_delay)
 
     # Fallback: if SSE was successful, consider it a partial success
     if sse_success:
+        if load_response is not None:
+            _MODEL_LOAD_CACHE[(host, port, model_key)] = load_response
         if progress_callback:
             progress_callback(0.5, "Model loading accepted, may still initialise")
         return True, f"Model '{model_key}' load accepted (may still be initialising)."
@@ -206,113 +254,6 @@ def preload_model_with_progress(
     if progress_callback:
         progress_callback(0.0, sse_status or "Model loading failed")
     return False, sse_status or "Model loading failed"
-
-
-def preload_model(
-    host: str,
-    port: int,
-    model_key: str,
-    api_token: str,
-    debug: bool = False,
-    timeout: int = 300,
-) -> bool:
-    """Attempt to explicitly preload a model into LM Studio.
-
-    Sends a POST to /api/v1/models/load, then polls GET /models to confirm
-    the model actually appears in loaded_instances before returning True.
-
-    IMPORTANT: POST /models/load returning 200 OK does NOT mean the model is
-    ready. LM Studio accepts the request and loads asynchronously. We must
-    poll GET /models until the model appears in loaded_instances.
-
-    Args:
-        host: The server host.
-        port: The server port.
-        model_key: The model identifier to preload.
-        api_token: The API token for authentication.
-        debug: Whether to print debug messages.
-        timeout: Request timeout in seconds (default 300, model loading can take minutes).
-
-    Returns:
-        True if the preload request was accepted AND the model is confirmed loaded,
-        False on failure.
-    """
-    url = f"http://{host}:{port}" + MODELS_LOAD_ENDPOINT
-    payload = {"model": model_key, "echo_load_config": True}
-    headers = {"Content-Type": "application/json"}
-    if api_token:
-        headers["Authorization"] = f"Bearer {api_token}"
-
-    try:
-        resp = get_session().post(
-            url, json=payload, headers=headers, timeout=(timeout, timeout)
-        )
-
-        # 200 OK or 409 Conflict both mean the model load was accepted
-        # (409 = already loaded, which is fine)
-        if resp.status_code not in (200, 409):
-            # 400 means invalid request (e.g. bad model_key, malformed payload) — not success
-            if resp.status_code == 400:
-                if debug:
-                    print(
-                        f"[LM Studio Bridge] Model '{model_key}' preload returned 400 Bad Request. "
-                        f"Response: {resp.text.strip()[:200]}"
-                    )
-                return False
-            # For other non-success status codes, log a warning but don't fail hard
-            if debug:
-                print(
-                    f"[LM Studio Bridge] Model preload returned status {resp.status_code}: {resp.text.strip()[:200]}"
-                )
-            return False
-
-        if debug:
-            print(
-                f"[LM Studio Bridge] Model '{model_key}' preload accepted (status: {resp.status_code}), waiting for loaded_instances..."
-            )
-
-        # CRITICAL: Invalidate cache before polling.
-        # Otherwise fetch_models_list will return the stale cached list
-        # where the model is not yet in loaded_instances.
-        invalidate_cache(host, port, api_token)
-
-        # Poll GET /models to confirm the model actually appears in loaded_instances.
-        # POST /models/load may return 200 while the model is still loading in background.
-        poll_attempts = 5
-        poll_delay = 1.0
-        for poll in range(poll_attempts):
-            models_list, _ = fetch_models_list(host, port, api_token, debug=False)
-            if models_list:
-                for model in models_list:
-                    if isinstance(model, dict) and model.get("key") == model_key:
-                        if (
-                            model.get("loaded_instances")
-                            and len(model["loaded_instances"]) > 0
-                        ):
-                            if debug:
-                                print(
-                                    f"[LM Studio Bridge] Model '{model_key}' confirmed loaded after {poll + 1} poll(s)."
-                                )
-                            return True
-
-            if poll < poll_attempts - 1:
-                if debug:
-                    print(
-                        f"[LM Studio Bridge] Model '{model_key}' not yet in loaded_instances, polling again in {poll_delay}s (attempt {poll + 1}/{poll_attempts})"
-                    )
-                time.sleep(poll_delay)
-
-        if debug:
-            print(
-                f"[LM Studio Bridge] Model '{model_key}' preload accepted but not confirmed in loaded_instances after {poll_attempts} polls."
-            )
-        return False
-
-    except requests.exceptions.RequestException as e:
-        # Preload failure is not critical — LM Studio may already have the model
-        if debug:
-            print(f"[LM Studio Bridge] Model preload request failed: {str(e)}")
-        return False
 
 
 def find_loaded_models(
@@ -395,6 +336,7 @@ def ensure_model_loaded(
     timeout: int = 300,
     models_list: list | None = None,
     progress_callback: Callable[[float, str], None] | None = None,
+    **load_params: Any,
 ) -> bool:
     """Ensures the specified model is loaded in LM Studio.
 
@@ -422,6 +364,8 @@ def ensure_model_loaded(
         timeout: Request timeout in seconds for preload (default 300).
         models_list: Optional pre-fetched models list. If provided, avoids an extra GET /models call.
         progress_callback: Optional callable(progress: float, status: str) for UI progress updates.
+        **load_params: Optional keyword arguments forwarded to the LM Studio
+            /models/load endpoint (e.g. context_length, flash_attention).
 
     Returns:
         True if the model is now loaded, False on failure.
@@ -449,12 +393,22 @@ def ensure_model_loaded(
         return True
 
     # 3. Requested model is not loaded — preload it.
+    # Invalidate old metadata cache before triggering a fresh load.
+    _MODEL_LOAD_CACHE.pop((host, port, model_key), None)
+
     # Do NOT unload other models: LM Studio supports multiple simultaneous loads.
     if debug:
         print(f"[LM Studio Bridge] Model '{model_key}' is not loaded. Preloading...")
 
     success, _ = preload_model_with_progress(
-        host, port, model_key, api_token, debug, progress_callback=progress_callback
+        host,
+        port,
+        model_key,
+        api_token,
+        debug,
+        timeout=timeout,
+        progress_callback=progress_callback,
+        **load_params,
     )
     if success:
         # Remember this model for next auto-detect (JIT auto-unload protection)

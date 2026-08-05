@@ -44,8 +44,10 @@ import threading
 import time
 import copy
 import requests
+from typing import Any
 
 from .config import MODELS_ENDPOINT, LMSTUDIO_API_CHAT_ENDPOINT
+from .types import _filter_http_payload
 
 
 # ============================================================================
@@ -281,14 +283,48 @@ def send_chat_request(
     timeout_seconds: int,
     debug: bool = False,
     max_retries: int = 2,
+) -> tuple[dict | None, str | None, int]:
+    """Send a non-streaming chat request to the LM Studio API.
+
+    This is the default mode for most nodes (e.g. bridge.py). It sends
+    ``stream: false`` and waits for the complete response.
+
+    Args:
+        host: The server host.
+        port: The server port.
+        payload: The JSON payload dict.
+        headers: The request headers dict.
+        timeout_seconds: Request timeout in seconds.
+        debug: Whether to print debug messages.
+        max_retries: Maximum number of retry attempts for 400 errors.
+
+    Returns:
+        A tuple of (data dict or None, error_message or None, status_code int).
+    """
+    url = f"http://{host}:{port}" + LMSTUDIO_API_CHAT_ENDPOINT
+
+    if debug:
+        print(f"[LM Studio Bridge] Sending request to {url}")
+
+    return _send_non_streaming_chat(url, payload, headers, timeout_seconds, debug, max_retries)
+
+
+def send_chat_request_streamed(
+    host: str,
+    port: int,
+    payload: dict,
+    headers: dict,
+    timeout_seconds: int,
+    debug: bool = False,
+    max_retries: int = 2,
     progress_callback=None,
     start_progress: float = 0.0,
 ) -> tuple[dict | None, str | None, int]:
-    """Send a chat request to the LM Studio API with retry logic for 400 errors.
+    """Send a streaming chat request to the LM Studio API.
 
-    Orchestrates two execution modes:
-    - **SSE streaming** (when ``progress_callback`` is provided) for progress tracking.
-    - **Non-streaming** (legacy) for simple request/response.
+    This mode uses ``stream: true`` and parses SSE events, reporting
+    progress through *progress_callback*. Intended for nodes that need
+    real-time progress tracking.
 
     Args:
         host: The server host.
@@ -307,16 +343,16 @@ def send_chat_request(
     url = f"http://{host}:{port}" + LMSTUDIO_API_CHAT_ENDPOINT
 
     if debug:
-        print(f"[LM Studio Bridge] Sending request to {url}")
+        print(f"[LM Studio Bridge] Sending streaming request to {url}")
 
-    if progress_callback is not None:
-        return _send_sse_chat(url, payload, headers, timeout_seconds, debug, max_retries, progress_callback, start_progress)
-
-    return _send_non_streaming_chat(url, payload, headers, timeout_seconds, debug, max_retries)
+    return _send_sse_chat(
+        url, payload, headers, timeout_seconds, debug, max_retries,
+        progress_callback, start_progress,
+    )
 
 
 # ============================================================================
-# SSE & non-streaming chat helpers (extracted from send_chat_request)
+# Internal chat helpers
 # ============================================================================
 
 
@@ -401,6 +437,7 @@ def _send_sse_chat(
     return None, "Error: Request to LM Studio server failed: 400 Bad Request. The model may not be loaded in LM Studio.", 400
 
 
+# SSE progress mapping (used by _accumulate_sse_stream when streaming is re-enabled)
 _SSE_PROGRESS_MAP: dict[str, float] = {
     "model_load.start": 0.1,
     "model_load.end": 0.3,
@@ -672,6 +709,9 @@ def _send_non_streaming_chat(
 ) -> tuple[dict | None, str | None, int]:
     """POST /chat without streaming, with retry on transient 400 errors.
 
+    ACTIVE: This is the code path used when streaming is disabled.
+    Uses synchronous requests.post() — no SSE parsing, no progress tracking.
+
     Args:
         url: The full chat endpoint URL.
         payload: The JSON payload dict.
@@ -754,58 +794,69 @@ def load_model_with_progress(
     model_key: str,
     api_token: str,
     debug: bool = False,
-) -> tuple[float, str, bool]:
+    timeout: int = 300,
+    **load_params: Any,
+) -> tuple[float, str, bool, dict | None]:
     """Send POST /api/v1/models/load and return a progress snapshot.
 
     LM Studio does NOT support SSE streaming for the /models/load endpoint.
     Progress tracking is handled by polling in models.py.
 
+    Optional ``**load_params`` are forwarded to the LM Studio API payload
+    (e.g. ``context_length``, ``flash_attention``). ``None`` values are
+    silently excluded.
+
     Returns:
-        A tuple of (progress_float, status_message, success_bool).
+        A tuple of (progress_float, status_message, success_bool, response_data).
         Progress is 0.4 on success (polling will carry it to 1.0).
+        response_data is the JSON body from LM Studio (or None on error).
     """
     from .config import MODELS_LOAD_ENDPOINT
 
     url = f"http://{host}:{port}" + MODELS_LOAD_ENDPOINT
     payload = {"model": model_key, "echo_load_config": True}
+    payload.update(_filter_http_payload(load_params))
     headers = {"Content-Type": "application/json"}
     if api_token:
         headers["Authorization"] = f"Bearer {api_token}"
 
     try:
         response = get_session().post(
-            url, json=payload, headers=headers, timeout=(300, 300)
+            url, json=payload, headers=headers, timeout=(timeout, timeout)
         )
 
         if response.status_code in (200, 409):
+            try:
+                resp_data = response.json()
+            except json.JSONDecodeError:
+                resp_data = None
             if debug:
                 print(
                     f"[LM Studio Bridge] Model '{model_key}' load accepted (status {response.status_code})"
                 )
                 print("[LM Studio Bridge] === Full /models/load Response ===")
-                try:
-                    resp_json = response.json()
-                    print(f"  Keys: {list(resp_json.keys())}")
-                    for key, value in resp_json.items():
+                if resp_data:
+                    print(f"  Keys: {list(resp_data.keys())}")
+                    for key, value in resp_data.items():
                         val_str = str(value)
                         if len(val_str) > 200:
                             val_str = val_str[:200] + "..."
                         print(f"  {key}: {val_str!r}")
                     print("[LM Studio Bridge] === End of /models/load Response ===")
-                except Exception:
-                    print(f"  Raw text: {response.text[:500]!r}")
-            return 0.4, "Loading model...", True
+                else:
+                    print("  (resp_data is None — JSON parse failed)")
+            return 0.4, "Loading model...", True, resp_data
 
         error_text = response.text.strip()[:200] if response.text else "Unknown error"
         if debug:
             print(f"[LM Studio Bridge] Load request failed: {error_text}")
-        return 0.0, f"Load failed: {error_text}", False
+        return 0.0, f"Load failed: {error_text}", False, None
 
     except requests.exceptions.ConnectionError:
-        return 0.0, "Error: Cannot connect to LM Studio server.", False
+        return 0.0, "Error: Cannot connect to LM Studio server.", False, None
     except requests.exceptions.Timeout:
-        return 0.0, "Error: Model loading timed out after 300 seconds.", False
+        return 0.0, "Error: Model loading timed out after 300 seconds.", False, None
     except requests.exceptions.RequestException as e:
-        return 0.0, f"Error during model loading: {str(e)}", False
+        return 0.0, f"Error during model loading: {str(e)}", False, None
     except Exception as e:
-        return 0.0, f"Unexpected error during model loading: {str(e)}", False
+        return 0.0, f"Unexpected error during model loading: {str(e)}", False, None
