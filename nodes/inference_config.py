@@ -61,6 +61,16 @@ class LMStudioInferenceConfigNode(io.ComfyNode):
                     tooltip="Top-k sampling number of candidates. -1 = use LM Studio default.",
                 ),
                 io.Float.Input(
+                    id="min_p",
+                    default=-1.0,
+                    min=-1.0,
+                    max=1.0,
+                    step=0.01,
+                    advanced=True,
+                    display_name="Min P",
+                    tooltip="Minimum probability threshold for token selection [0,1]. -1 = use LM Studio default.",
+                ),
+                io.Float.Input(
                     id="repeat_penalty",
                     default=-1.0,
                     min=-1.0,
@@ -114,6 +124,7 @@ class LMStudioInferenceConfigNode(io.ComfyNode):
         temperature: float,
         top_p: float,
         top_k: int,
+        min_p: float,
         repeat_penalty: float,
         max_output_tokens: int,
         reasoning_enabled: str,
@@ -123,6 +134,7 @@ class LMStudioInferenceConfigNode(io.ComfyNode):
         _temperature = float(temperature) if temperature != -1.0 else None
         top_p = float(top_p) if top_p != -1.0 else None
         top_k = int(top_k) if top_k != -1 else None
+        min_p = float(min_p) if min_p != -1.0 else None
         repeat_penalty = float(repeat_penalty) if repeat_penalty != -1.0 else None
         max_output_tokens = int(max_output_tokens) if max_output_tokens != -1 else None
         reasoning_enabled = {
@@ -137,6 +149,7 @@ class LMStudioInferenceConfigNode(io.ComfyNode):
             temperature=_temperature,
             top_p=top_p,
             top_k=top_k,
+            min_p=min_p,
             repeat_penalty=repeat_penalty,
             max_output_tokens=max_output_tokens,
             reasoning_enabled=reasoning_enabled,

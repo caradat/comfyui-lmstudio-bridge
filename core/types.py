@@ -39,6 +39,7 @@ class LMSInferenceConfig:
     temperature: float | None = None
     top_p: float | None = None
     top_k: int | None = None
+    min_p: float | None = None
     repeat_penalty: float | None = None
     max_output_tokens: int | None = None
     reasoning_enabled: bool | None = None
