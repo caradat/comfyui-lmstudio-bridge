@@ -61,6 +61,7 @@ class LMSInferenceConfig:
 # io.Custom() is the supported way to define custom data types in ComfyUI V3.
 LMS_LOAD_CONFIG = io.Custom("LMS_LOAD_CONFIG")
 LMS_INFERENCE_CONFIG = io.Custom("LMS_INFERENCE_CONFIG")
+LMS_RESPONSE = io.Custom("LMS_RESPONSE")
 
 
 def _filter_http_payload(d: dict) -> dict:

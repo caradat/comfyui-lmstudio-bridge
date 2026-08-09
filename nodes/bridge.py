@@ -16,7 +16,7 @@ from ..core.models import (
     get_model_metadata,
 )
 from ..core.image import process_image
-from ..core.types import LMSInferenceConfig, LMS_INFERENCE_CONFIG, LMSLoadConfig, LMS_LOAD_CONFIG
+from ..core.types import LMSInferenceConfig, LMS_INFERENCE_CONFIG, LMSLoadConfig, LMS_LOAD_CONFIG, LMS_RESPONSE
 
 
 # Global progress reporter for ComfyUI UI
@@ -85,13 +85,11 @@ class LMStudioBridgeNode(io.ComfyNode):
                     display_name="System Prompt",
                     tooltip="System message that sets model behavior",
                 ),
-                io.String.Input(
-                    id="previous_response_id",
-                    default="start_chat",
+                LMS_RESPONSE.Input(
+                    id="previous_response",
                     optional=True,
-                    advanced=True,
-                    display_name="Previous Response ID",
-                    tooltip="Enter 'start_chat' to begin a new chat, 'resp_...' ID to continue, or leave empty to disable chat context.",
+                    display_name="Previous Response",
+                    tooltip="Link to the Response output of a previous Bridge node to continue chat context. If disconnected, starts a new conversation.",
                 ),
                 io.Boolean.Input(
                     id="bypass",
@@ -131,6 +129,12 @@ class LMStudioBridgeNode(io.ComfyNode):
                     advanced=True,
                     display_name="API Token",
                     tooltip="Bearer token for authentication",
+                ),
+                io.Boolean.Input(
+                    id="store",
+                    default=False,
+                    display_name="Store Chat",
+                    tooltip="Whether to store the chat and return a response_id for continuation. Default false (no storage).",
                 ),
                 io.Int.Input(
                     id="max_image_dimension",
@@ -176,10 +180,10 @@ class LMStudioBridgeNode(io.ComfyNode):
                     display_name="Reasoning",
                     tooltip="Model's reasoning process (if supported)",
                 ),
-                io.String.Output(
-                    id="response_id",
-                    display_name="Response ID",
-                    tooltip="ID for continuing the chat conversation",
+                LMS_RESPONSE.Output(
+                    id="response",
+                    display_name="Response",
+                    tooltip="Full LM Studio API response object (includes output, stats, response_id, etc.)",
                 ),
             ],
         )
@@ -246,15 +250,23 @@ class LMStudioBridgeNode(io.ComfyNode):
 
     @classmethod
     def _normalize_inference_inputs(
-        cls, prompt, system_prompt, previous_response_id, host, api_token, inference_config, debug
+        cls, prompt, system_prompt, previous_response, host, api_token, inference_config, debug
     ):
         """Normalize all string inputs and resolve inference_config/model_key.
 
-        Returns: (prompt, system_prompt, previous_response_id, host, api_token, cfg, model_key)
+        Extracts response_id from previous_response dict if provided.
+
+        Returns: (prompt, system_prompt, response_id, host, api_token, cfg, model_key)
         """
         prompt = (prompt or "").strip()
         system_prompt = (system_prompt or "You are a helpful AI assistant.").strip()
-        previous_response_id = (previous_response_id or "").strip()
+        # Extract response_id from previous_response dict
+        response_id = ""
+        if previous_response and isinstance(previous_response, dict):
+            response_id = previous_response.get("response_id", "")
+            if not isinstance(response_id, str):
+                response_id = str(response_id)
+            response_id = response_id.strip()
         host = (host or DEFAULT_HOST).strip()
         api_token = (
             str(api_token).strip() if api_token and api_token is not False else ""
@@ -266,7 +278,7 @@ class LMStudioBridgeNode(io.ComfyNode):
         return (
             prompt,
             system_prompt,
-            previous_response_id,
+            response_id,
             host,
             api_token,
             cfg,
@@ -286,14 +298,19 @@ class LMStudioBridgeNode(io.ComfyNode):
 
     @classmethod
     def _handle_bypass_mode(
-        cls, images, load_config, inference_config, prompt, system_prompt, previous_response_id, debug
+        cls, images, load_config, inference_config, prompt, system_prompt, previous_response, debug
     ):
         """Return a bypass NodeOutput that passes inputs directly to outputs."""
         if debug:
             print(
                 "[LM Studio Bridge] Bypass mode enabled - passing inputs directly to outputs"
             )
-        response_id = previous_response_id if previous_response_id else "none"
+        # Extract response_id from previous_response if provided
+        response_id = ""
+        if previous_response and isinstance(previous_response, dict):
+            response_id = previous_response.get("response_id", "")
+            if not isinstance(response_id, str):
+                response_id = str(response_id)
         load_output = load_config.to_dict() if load_config else None
         inf_output = None  # bypass doesn't produce inference_config
         return io.NodeOutput(
@@ -302,7 +319,7 @@ class LMStudioBridgeNode(io.ComfyNode):
             inf_output,
             prompt,
             "Bypass mode enabled",
-            response_id,
+            {"response_id": response_id, "output": [], "store": False},
             ui=ui.PreviewText(
                 f"Bypass Mode:\nPrompt: {prompt}\n\nSystem Prompt: {system_prompt}\n\nResponse ID: {response_id}",
                 cls=cls,
@@ -585,11 +602,25 @@ class LMStudioBridgeNode(io.ComfyNode):
         input_data,
         system_prompt,
         cfg,
-        previous_response_id,
+        previous_response,
         model_capabilities,
         debug,
+        store=True,
     ):
-        """Assemble the full JSON payload for the chat completion request."""
+        """Assemble the full JSON payload for the chat completion request.
+
+        Args:
+            effective_model: The model identifier to use.
+            input_data: The input list for the API.
+            system_prompt: System message.
+            cfg: LMSInferenceConfig or None.
+            previous_response: Dict with 'response_id' for context continuation, or None.
+            model_capabilities: Model capability dict.
+            debug: Whether to print debug messages.
+
+        Returns:
+            The payload dict for the API request.
+        """
         payload = {
             "model": effective_model,
             "input": input_data,
@@ -671,13 +702,12 @@ class LMStudioBridgeNode(io.ComfyNode):
                 )
 
         # Chat history/state controls
-        if previous_response_id and previous_response_id.startswith("resp_"):
-            payload["previous_response_id"] = previous_response_id
-            payload["store"] = True
-        elif previous_response_id == "start_chat":
-            payload["store"] = True
-        else:
-            payload["store"] = False
+        if previous_response and isinstance(previous_response, dict):
+            prev_id = previous_response.get("response_id", "")
+            if isinstance(prev_id, str) and prev_id.startswith("resp_"):
+                payload["previous_response_id"] = prev_id
+        # store controlled by user input (default false for stateless by default)
+        payload["store"] = store
 
         return payload
 
@@ -773,7 +803,18 @@ class LMStudioBridgeNode(io.ComfyNode):
 
     @classmethod
     def _parse_response(cls, images, load_config, inference_config, data, debug):
-        """Extract message, reasoning and response_id from API response."""
+        """Extract message, reasoning from API response and return full data.
+
+        Args:
+            images: Input images for passthrough.
+            load_config: LMSLoadConfig or None.
+            inference_config: LMSInferenceConfig or None.
+            data: Full API response dict.
+            debug: Whether to print debug messages.
+
+        Returns:
+            io.NodeOutput with images, configs, message, reasoning, and full response.
+        """
         reasoning_output = ""
         message_output = ""
         if "output" in data:
@@ -807,13 +848,6 @@ class LMStudioBridgeNode(io.ComfyNode):
             print(f"[LM Studio Bridge] Reasoning output: {preview_reasoning}")
             print(f"[LM Studio Bridge] Generated message: {preview_message}")
 
-        response_id = data.get("response_id", "")
-        if not response_id and debug:
-            print(
-                "[LM Studio Bridge] Warning: API did not return a response_id. "
-                "Subsequent chat continuation may fail."
-            )
-
         load_output = load_config.to_dict() if load_config else None
         inf_output = inference_config.to_dict() if inference_config else None
         return io.NodeOutput(
@@ -822,9 +856,9 @@ class LMStudioBridgeNode(io.ComfyNode):
             inf_output,
             message_output,
             reasoning_output,
-            response_id,
+            data,
             ui=ui.PreviewText(
-                f"Reasoning:\n{reasoning_output}\n\nMessage:\n{message_output}\n\nResponse ID: {response_id}",
+                f"Reasoning:\n{reasoning_output}\n\nMessage:\n{message_output}\n\nResponse: {data}",
                 cls=cls,
             ),
         )
@@ -834,13 +868,19 @@ class LMStudioBridgeNode(io.ComfyNode):
         """Create a NodeOutput carrying an error message."""
         load_output = load_config.to_dict() if load_config else None
         inf_output = None
+        error_response = {
+            "error": error_message,
+            "output": [],
+            "response_id": "",
+            "store": False,
+        }
         return io.NodeOutput(
             images,
             load_output,
             inf_output,
             error_message,
             "",
-            "",
+            error_response,
             ui=ui.PreviewText(error_message, cls=cls),
         )
 
@@ -856,12 +896,13 @@ class LMStudioBridgeNode(io.ComfyNode):
         inference_config=None,
         prompt="",
         system_prompt="",
-        previous_response_id="",
+        previous_response=None,
         bypass=False,
         host="localhost",
         port=1234,
         timeout_seconds=600,
         api_token="",
+        store=False,
         max_image_dimension=2048,
         debug=False,
     ) -> io.NodeOutput:
@@ -873,11 +914,11 @@ class LMStudioBridgeNode(io.ComfyNode):
         inf_cfg = cls._resolve_inference_config(inference_config)
 
         # Phase 1: Normalize inputs & parse image batch
-        prompt, system_prompt, previous_response_id, host, api_token, cfg, model_key = (
+        prompt, system_prompt, response_id, host, api_token, cfg, model_key = (
             cls._normalize_inference_inputs(
                 prompt,
                 system_prompt,
-                previous_response_id,
+                previous_response,
                 host,
                 api_token,
                 inf_cfg,
@@ -890,7 +931,7 @@ class LMStudioBridgeNode(io.ComfyNode):
         # Phase 2: Bypass mode
         if bypass:
             return cls._handle_bypass_mode(
-                images, load_cfg, inf_cfg, prompt, system_prompt, previous_response_id, debug
+                images, load_cfg, inf_cfg, prompt, system_prompt, previous_response, debug
             )
 
         # Phase 3: Input validation
@@ -928,9 +969,10 @@ class LMStudioBridgeNode(io.ComfyNode):
             input_data,
             system_prompt,
             cfg,
-            previous_response_id,
+            previous_response,
             model_capabilities,
             debug,
+            store=store,
         )
 
         # Phase 8: Ensure model is loaded with progress reporting
