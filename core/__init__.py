@@ -1,5 +1,17 @@
 """core package — shared utilities for LM Studio Bridge."""
 
-from .types import LMSConfig, LMS_CONFIG
+from . import api
 
-__all__ = ["LMSConfig", "LMS_CONFIG"]
+from .types import (
+    LMSLoadConfig,
+    LMSInferenceConfig,
+    LMS_LOAD_CONFIG,
+    LMS_INFERENCE_CONFIG,
+)
+
+__all__ = [
+    "LMSLoadConfig",
+    "LMSInferenceConfig",
+    "LMS_LOAD_CONFIG",
+    "LMS_INFERENCE_CONFIG",
+]

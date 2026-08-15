@@ -1,6 +1,6 @@
 """ComfyUI LM Studio Bridge - Node package."""
 
-from .extension import LMStudioBridgeExtension
+from .nodes import comfy_entrypoint
 
-async def comfy_entrypoint():
-    return LMStudioBridgeExtension()
+WEB_DIRECTORY = "./web"
+__all__ = ["WEB_DIRECTORY", "comfy_entrypoint"]

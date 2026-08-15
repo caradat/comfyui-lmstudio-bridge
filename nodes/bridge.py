@@ -4,6 +4,7 @@ import copy
 import time
 import torch
 from comfy_api.latest import io, ui
+from comfy_api.v0_0_2 import ComfyAPISync
 
 from ..core.config import DEFAULT_HOST, DEFAULT_PORT
 from ..core.client import send_chat_request, fetch_models_list
@@ -12,9 +13,33 @@ from ..core.models import (
     ensure_model_loaded,
     get_effective_model,
     get_model_capabilities,
+    get_model_metadata,
 )
 from ..core.image import process_image
-from ..core.types import LMSConfig, LMS_CONFIG
+from ..core.types import LMSInferenceConfig, LMS_INFERENCE_CONFIG, LMSLoadConfig, LMS_LOAD_CONFIG, LMS_RESPONSE
+
+
+# Global progress reporter for ComfyUI UI
+_api_sync = ComfyAPISync()
+_last_progress: dict = {"progress": 0.0}
+
+
+def _progress_callback(progress: float, status: str) -> None:
+    """Report progress to ComfyUI UI.
+
+    Reports when progress increases by at least 0.005 (0.5%) or when
+    status message changes, to ensure smooth updates during generation
+    while avoiding excessive UI refreshes.
+
+    Args:
+        progress: Float between 0.0 and 1.0.
+        status: Human-readable status message.
+    """
+    prev = _last_progress["progress"]
+    if progress > prev + 0.005 or (progress <= prev + 0.005 and status != _last_progress.get("status", "")):
+        _api_sync.execution.set_progress(value=progress, max_value=1.0)
+        _last_progress["progress"] = progress
+        _last_progress["status"] = status
 
 
 class LMStudioBridgeNode(io.ComfyNode):
@@ -25,7 +50,7 @@ class LMStudioBridgeNode(io.ComfyNode):
         return io.Schema(
             node_id="caradat.LMStudioBridge",
             display_name="LM Studio Bridge",
-            category="caradat",
+            category="caradat/LMStudio",
             description="Integrates with LM Studio's REST API for local LLM inference.",
             inputs=[
                 io.Image.Input(
@@ -33,6 +58,20 @@ class LMStudioBridgeNode(io.ComfyNode):
                     optional=True,
                     display_name="Images",
                     tooltip="Input images to include in the request",
+                ),
+                LMS_LOAD_CONFIG.Input(
+                    id="load_config",
+                    optional=True,
+                    advanced=True,
+                    display_name="Load Config",
+                    tooltip="Optional: load parameters passthrough (context_length, flash_attention…). If disconnected, uses LM Studio defaults.",
+                ),
+                LMS_INFERENCE_CONFIG.Input(
+                    id="inference_config",
+                    optional=True,
+                    advanced=True,
+                    display_name="Inference Config",
+                    tooltip="Inference parameters (temperature, top_p, etc.). If disconnected, LM Studio defaults are used.",
                 ),
                 io.String.Input(
                     id="prompt",
@@ -46,13 +85,11 @@ class LMStudioBridgeNode(io.ComfyNode):
                     display_name="System Prompt",
                     tooltip="System message that sets model behavior",
                 ),
-                io.String.Input(
-                    id="previous_response_id",
-                    default="start_chat",
+                LMS_RESPONSE.Input(
+                    id="previous_response",
                     optional=True,
-                    advanced=True,
-                    display_name="Previous Response ID",
-                    tooltip="Enter 'start_chat' to begin a new chat, 'resp_...' ID to continue, or leave empty to disable chat context.",
+                    display_name="Previous Response",
+                    tooltip="Link to the Response output of a previous Bridge node to continue chat context. If disconnected, starts a new conversation.",
                 ),
                 io.Boolean.Input(
                     id="bypass",
@@ -93,12 +130,11 @@ class LMStudioBridgeNode(io.ComfyNode):
                     display_name="API Token",
                     tooltip="Bearer token for authentication",
                 ),
-                LMS_CONFIG.Input(
-                    id="config",
-                    optional=True,
-                    advanced=True,
-                    display_name="Model Config",
-                    tooltip="Configuration from LM Studio Model Config node. When connected, sampling parameters come from here; otherwise LM Studio defaults are used.",
+                io.Boolean.Input(
+                    id="store",
+                    default=False,
+                    display_name="Store Chat",
+                    tooltip="Whether to store the chat and return a response_id for continuation. Default false (no storage).",
                 ),
                 io.Int.Input(
                     id="max_image_dimension",
@@ -124,6 +160,16 @@ class LMStudioBridgeNode(io.ComfyNode):
                     display_name="Images",
                     tooltip="Pass-through the input image for downstream processing",
                 ),
+                LMS_LOAD_CONFIG.Output(
+                    id="load_config",
+                    display_name="Load Config",
+                    tooltip="Passthrough load config (context_length, flash_attention…)",
+                ),
+                LMS_INFERENCE_CONFIG.Output(
+                    id="inference_config",
+                    display_name="Inference Config",
+                    tooltip="Passthrough inference config (model_key may be updated)",
+                ),
                 io.String.Output(
                     id="message",
                     display_name="Message",
@@ -134,28 +180,47 @@ class LMStudioBridgeNode(io.ComfyNode):
                     display_name="Reasoning",
                     tooltip="Model's reasoning process (if supported)",
                 ),
-                io.String.Output(
-                    id="response_id",
-                    display_name="Response ID",
-                    tooltip="ID for continuing the chat conversation",
+                LMS_RESPONSE.Output(
+                    id="response",
+                    display_name="Response",
+                    tooltip="Full LM Studio API response object (includes output, stats, response_id, etc.)",
                 ),
             ],
         )
 
     @classmethod
-    def _resolve_config(cls, config=None):
-        """Resolve LMS_CONFIG input to LMSConfig instance or None.
+    def _resolve_load_config(cls, load_config=None):
+        """Resolve LMS_LOAD_CONFIG input to LMSLoadConfig instance or None.
 
-        Accepts LMSConfig object, dict (from ComfyUI serialization), or None.
-        Returns None when config is not connected.
+        Accepts LMSLoadConfig object, dict (from ComfyUI serialization), or None.
+        Returns None when load_config is not connected.
         """
-        if config is None:
+        if load_config is None:
             return None
-        if isinstance(config, LMSConfig):
-            return config
-        if isinstance(config, dict):
-            return LMSConfig(**config)
-        raise ValueError(f"Expected LMS_CONFIG, dict, or None, got {type(config).__name__}")
+        if isinstance(load_config, LMSLoadConfig):
+            return load_config
+        if isinstance(load_config, dict):
+            return LMSLoadConfig(**load_config)
+        raise ValueError(
+            f"Expected LMS_LOAD_CONFIG, dict, or None, got {type(load_config).__name__}"
+        )
+
+    @classmethod
+    def _resolve_inference_config(cls, inference_config=None):
+        """Resolve LMS_INFERENCE_CONFIG input to LMSInferenceConfig instance or None.
+
+        Accepts LMSInferenceConfig object, dict (from ComfyUI serialization), or None.
+        Returns None when inference_config is not connected.
+        """
+        if inference_config is None:
+            return None
+        if isinstance(inference_config, LMSInferenceConfig):
+            return inference_config
+        if isinstance(inference_config, dict):
+            return LMSInferenceConfig(**inference_config)
+        raise ValueError(
+            f"Expected LMS_INFERENCE_CONFIG, dict, or None, got {type(inference_config).__name__}"
+        )
 
     @classmethod
     def validate_inputs(cls, **kwargs) -> bool | str:
@@ -163,14 +228,14 @@ class LMStudioBridgeNode(io.ComfyNode):
         timeout_seconds = kwargs.get("timeout_seconds", 300)
         host = kwargs.get("host", DEFAULT_HOST)
 
-        # Extract model_key from config if provided
-        config = kwargs.get("config")
+        # Extract model_key from inference_config if provided
+        inference_config = kwargs.get("inference_config")
         model_key = ""
-        if config is not None:
-            if isinstance(config, LMSConfig):
-                model_key = config.model_key or ""
-            elif isinstance(config, dict):
-                model_key = config.get("model_key", "") or ""
+        if inference_config is not None:
+            if isinstance(inference_config, LMSInferenceConfig):
+                model_key = inference_config.model_key or ""
+            elif isinstance(inference_config, dict):
+                model_key = inference_config.get("model_key", "") or ""
 
         return validate_common_inputs(
             port=port,
@@ -184,22 +249,41 @@ class LMStudioBridgeNode(io.ComfyNode):
     # ------------------------------------------------------------------
 
     @classmethod
-    def _normalize_inputs(cls, prompt, system_prompt, previous_response_id,
-                          host, api_token, config, debug):
-        """Normalize all string inputs and resolve config/model_key.
+    def _normalize_inference_inputs(
+        cls, prompt, system_prompt, previous_response, host, api_token, inference_config, debug
+    ):
+        """Normalize all string inputs and resolve inference_config/model_key.
 
-        Returns: (prompt, system_prompt, previous_response_id, host, api_token, cfg, model_key)
+        Extracts response_id from previous_response dict if provided.
+
+        Returns: (prompt, system_prompt, response_id, host, api_token, cfg, model_key)
         """
         prompt = (prompt or "").strip()
         system_prompt = (system_prompt or "You are a helpful AI assistant.").strip()
-        previous_response_id = (previous_response_id or "").strip()
+        # Extract response_id from previous_response dict
+        response_id = ""
+        if previous_response and isinstance(previous_response, dict):
+            response_id = previous_response.get("response_id", "")
+            if not isinstance(response_id, str):
+                response_id = str(response_id)
+            response_id = response_id.strip()
         host = (host or DEFAULT_HOST).strip()
-        api_token = str(api_token).strip() if api_token and api_token is not False else ""
+        api_token = (
+            str(api_token).strip() if api_token and api_token is not False else ""
+        )
 
-        cfg = cls._resolve_config(config)
+        cfg = cls._resolve_inference_config(inference_config)
         model_key = (cfg.model_key or "").strip() if cfg is not None else ""
         # No debug output here – configuration logging is done once in _build_payload
-        return prompt, system_prompt, previous_response_id, host, api_token, cfg, model_key
+        return (
+            prompt,
+            system_prompt,
+            response_id,
+            host,
+            api_token,
+            cfg,
+            model_key,
+        )
 
     @classmethod
     def _parse_image_batch(cls, images) -> list[torch.Tensor]:
@@ -213,16 +297,29 @@ class LMStudioBridgeNode(io.ComfyNode):
         return [images]
 
     @classmethod
-    def _handle_bypass_mode(cls, images, prompt, system_prompt, previous_response_id, debug):
+    def _handle_bypass_mode(
+        cls, images, load_config, inference_config, prompt, system_prompt, previous_response, debug
+    ):
         """Return a bypass NodeOutput that passes inputs directly to outputs."""
         if debug:
-            print("[LM Studio Bridge] Bypass mode enabled - passing inputs directly to outputs")
-        response_id = previous_response_id if previous_response_id else "none"
+            print(
+                "[LM Studio Bridge] Bypass mode enabled - passing inputs directly to outputs"
+            )
+        # Extract response_id from previous_response if provided
+        response_id = ""
+        if previous_response and isinstance(previous_response, dict):
+            response_id = previous_response.get("response_id", "")
+            if not isinstance(response_id, str):
+                response_id = str(response_id)
+        load_output = load_config.to_dict() if load_config else None
+        inf_output = None  # bypass doesn't produce inference_config
         return io.NodeOutput(
             images,
+            load_output,
+            inf_output,
             prompt,
             "Bypass mode enabled",
-            response_id,
+            {"response_id": response_id, "output": [], "store": False},
             ui=ui.PreviewText(
                 f"Bypass Mode:\nPrompt: {prompt}\n\nSystem Prompt: {system_prompt}\n\nResponse ID: {response_id}",
                 cls=cls,
@@ -230,8 +327,8 @@ class LMStudioBridgeNode(io.ComfyNode):
         )
 
     @classmethod
-    def _validate_inputs(cls, port, timeout_seconds, host, model_key) -> str | None:
-        """Validate common inputs; return error string or None if OK."""
+    def _validate_network_inputs(cls, port, timeout_seconds, host, model_key) -> str | None:
+        """Validate network inputs; return error string or None if OK."""
         result = validate_common_inputs(port, timeout_seconds, host, model_key)
         # validate_common_inputs returns True on success; convert to None
         return None if result is True else result
@@ -246,7 +343,9 @@ class LMStudioBridgeNode(io.ComfyNode):
         if model_key:
             # Explicit model: verify it exists
             if debug:
-                print(f"[LM Studio Bridge] Using explicitly specified model: {model_key}")
+                print(
+                    f"[LM Studio Bridge] Using explicitly specified model: {model_key}"
+                )
             models_list, error = fetch_models_list(host, port, api_token, debug)
             if error:
                 # fetch error is treated as fatal here
@@ -298,7 +397,9 @@ class LMStudioBridgeNode(io.ComfyNode):
         return effective_model, models_list, error
 
     @classmethod
-    def _get_model_capabilities(cls, effective_model, host, port, api_token, debug, models_list):
+    def _get_model_capabilities(
+        cls, effective_model, host, port, api_token, debug, models_list
+    ):
         """Retrieve model capabilities; never raises, returns empty dict on error."""
         capabilities, error = get_model_capabilities(
             host, port, effective_model, api_token, debug, models_list
@@ -307,14 +408,18 @@ class LMStudioBridgeNode(io.ComfyNode):
             print(f"[LM Studio Bridge] {error}")
             return {}
         if debug and capabilities:
-            print("[LM Studio Bridge] DEBUG: === Model capabilities for '{effective_model}' ===")
+            print(
+                "[LM Studio Bridge] DEBUG: === Model capabilities for '{effective_model}' ==="
+            )
             for cap_key, cap_val in capabilities.items():
                 print(f"  {cap_key}: {cap_val!r}")
             print("[LM Studio Bridge] DEBUG: === End of model capabilities ===")
         return capabilities
 
     @classmethod
-    def _process_images(cls, image_list, model_capabilities, effective_model, debug, max_image_dimension):
+    def _process_images(
+        cls, image_list, model_capabilities, effective_model, debug, max_image_dimension
+    ):
         """Process image tensors into base64 strings and verify vision support.
 
         Returns: (processed_images, error)
@@ -402,7 +507,9 @@ class LMStudioBridgeNode(io.ComfyNode):
             rtype = "toggle"
 
         if debug:
-            print(f"[LM Studio Bridge] Reasoning format: {rtype} (raw: {reasoning_info!r})")
+            print(
+                f"[LM Studio Bridge] Reasoning format: {rtype} (raw: {reasoning_info!r})"
+            )
 
         # --- Helper: extract list of allowed values ---
         def _get_allowed_values(info):
@@ -434,10 +541,15 @@ class LMStudioBridgeNode(io.ComfyNode):
             return "on"
 
         if rtype == "effort":
-            level = cfg.reasoning_level
-            if level and level not in ("on", "off"):
+            level = cfg.reasoning_level  # None when "Default"
+            if level is None:
+                # For effort-type models, the `reasoning` parameter IS the level.
+                # Omitting it would disable reasoning entirely, contradicting
+                # reasoning_enabled=True. Fallback to "low" is intentional.
+                return "low"
+            if level not in ("on", "off"):
                 return level
-            if debug and level in ("on", "off"):
+            if debug:
                 print(
                     f"[LM Studio Bridge] Effort model: invalid level '{level}', "
                     f"falling back to 'low'."
@@ -478,13 +590,37 @@ class LMStudioBridgeNode(io.ComfyNode):
 
         # --- Unknown type — safe toggle fallback ---
         if debug:
-            print(f"[LM Studio Bridge] Unknown reasoning type '{rtype}', falling back to toggle.")
+            print(
+                f"[LM Studio Bridge] Unknown reasoning type '{rtype}', falling back to toggle."
+            )
         return "on" if cfg.reasoning_enabled else "off"
 
     @classmethod
-    def _build_payload(cls, effective_model, input_data, system_prompt, cfg,
-                       previous_response_id, model_capabilities, debug):
-        """Assemble the full JSON payload for the chat completion request."""
+    def _build_payload(
+        cls,
+        effective_model,
+        input_data,
+        system_prompt,
+        cfg,
+        previous_response,
+        model_capabilities,
+        debug,
+        store=True,
+    ):
+        """Assemble the full JSON payload for the chat completion request.
+
+        Args:
+            effective_model: The model identifier to use.
+            input_data: The input list for the API.
+            system_prompt: System message.
+            cfg: LMSInferenceConfig or None.
+            previous_response: Dict with 'response_id' for context continuation, or None.
+            model_capabilities: Model capability dict.
+            debug: Whether to print debug messages.
+
+        Returns:
+            The payload dict for the API request.
+        """
         payload = {
             "model": effective_model,
             "input": input_data,
@@ -566,27 +702,45 @@ class LMStudioBridgeNode(io.ComfyNode):
                 )
 
         # Chat history/state controls
-        if previous_response_id and previous_response_id.startswith("resp_"):
-            payload["previous_response_id"] = previous_response_id
-            payload["store"] = True
-        elif previous_response_id == "start_chat":
-            payload["store"] = True
-        else:
-            payload["store"] = False
+        if previous_response and isinstance(previous_response, dict):
+            prev_id = previous_response.get("response_id", "")
+            if isinstance(prev_id, str) and prev_id.startswith("resp_"):
+                payload["previous_response_id"] = prev_id
+        # store controlled by user input (default false for stateless by default)
+        payload["store"] = store
 
         return payload
 
     @classmethod
-    def _ensure_model_loaded(cls, effective_model, host, port, api_token, debug,
-                             timeout_seconds, models_list):
-        """Ensure the requested model is loaded; returns error string or None."""
+    def _ensure_model_loaded(
+        cls,
+        effective_model,
+        host,
+        port,
+        api_token,
+        debug,
+        timeout_seconds,
+        models_list,
+        progress_callback=None,
+    ):
+        """Ensure the requested model is loaded; returns error string or None.
+
+        Args:
+            progress_callback: Optional callable for progress reporting.
+        """
         if debug:
             print(f"[LM Studio Bridge] Ensuring model '{effective_model}' is loaded...")
         try:
             # The boolean return value is intentionally ignored (backward compatibility)
             ensure_model_loaded(
-                host, port, effective_model, api_token, debug,
-                timeout=timeout_seconds, models_list=models_list,
+                host,
+                port,
+                effective_model,
+                api_token,
+                debug,
+                timeout=timeout_seconds,
+                models_list=models_list,
+                progress_callback=progress_callback,
             )
         except Exception as e:
             error_msg = f"Model loading failed: {e}"
@@ -605,13 +759,13 @@ class LMStudioBridgeNode(io.ComfyNode):
                     content = item.get("content", "")
                     if len(content) > 100:
                         item["content"] = (
-                                content[:50] + "...[TRUNCATED]..." + content[-50:]
+                            content[:50] + "...[TRUNCATED]..." + content[-50:]
                         )
                 elif isinstance(item, dict) and item.get("type") == "image":
                     data_url = item.get("data_url", "")
                     if len(data_url) > 100:
                         item["data_url"] = (
-                                data_url[:50] + "...[TRUNCATED]..." + data_url[-50:]
+                            data_url[:50] + "...[TRUNCATED]..." + data_url[-50:]
                         )
         print(f"[LM Studio Bridge] Payload: {debug_payload}")
 
@@ -624,19 +778,43 @@ class LMStudioBridgeNode(io.ComfyNode):
         return headers
 
     @classmethod
-    def _send_chat_request(cls, host, port, payload, headers, timeout_seconds, debug):
-        """Send the request and ignore the unused status_code.
+    def _send_chat_request(
+        cls,
+        host,
+        port,
+        payload,
+        headers,
+        timeout_seconds,
+        debug,
+    ):
+        """Send a non-streaming chat request and return the result.
 
         Returns: (data, error)
         """
         data, error, _ = send_chat_request(
-            host, port, payload, headers, timeout_seconds, debug
+            host,
+            port,
+            payload,
+            headers,
+            timeout_seconds,
+            debug,
         )
         return data, error
 
     @classmethod
-    def _parse_response(cls, images, data, debug):
-        """Extract message, reasoning and response_id from API response."""
+    def _parse_response(cls, images, load_config, inference_config, data, debug):
+        """Extract message, reasoning from API response and return full data.
+
+        Args:
+            images: Input images for passthrough.
+            load_config: LMSLoadConfig or None.
+            inference_config: LMSInferenceConfig or None.
+            data: Full API response dict.
+            debug: Whether to print debug messages.
+
+        Returns:
+            io.NodeOutput with images, configs, message, reasoning, and full response.
+        """
         reasoning_output = ""
         message_output = ""
         if "output" in data:
@@ -670,32 +848,39 @@ class LMStudioBridgeNode(io.ComfyNode):
             print(f"[LM Studio Bridge] Reasoning output: {preview_reasoning}")
             print(f"[LM Studio Bridge] Generated message: {preview_message}")
 
-        response_id = data.get("response_id", "")
-        if not response_id and debug:
-            print(
-                "[LM Studio Bridge] Warning: API did not return a response_id. "
-                "Subsequent chat continuation may fail."
-            )
-
+        load_output = load_config.to_dict() if load_config else None
+        inf_output = inference_config.to_dict() if inference_config else None
         return io.NodeOutput(
             images,
+            load_output,
+            inf_output,
             message_output,
             reasoning_output,
-            response_id,
+            data,
             ui=ui.PreviewText(
-                f"Reasoning:\n{reasoning_output}\n\nMessage:\n{message_output}\n\nResponse ID: {response_id}",
+                f"Reasoning:\n{reasoning_output}\n\nMessage:\n{message_output}\n\nResponse: {data}",
                 cls=cls,
             ),
         )
 
     @classmethod
-    def _error_output(cls, images, error_message):
+    def _error_output(cls, images, load_config, error_message):
         """Create a NodeOutput carrying an error message."""
+        load_output = load_config.to_dict() if load_config else None
+        inf_output = None
+        error_response = {
+            "error": error_message,
+            "output": [],
+            "response_id": "",
+            "store": False,
+        }
         return io.NodeOutput(
             images,
+            load_output,
+            inf_output,
             error_message,
             "",
-            "",
+            error_response,
             ui=ui.PreviewText(error_message, cls=cls),
         )
 
@@ -705,39 +890,65 @@ class LMStudioBridgeNode(io.ComfyNode):
 
     @classmethod
     def execute(
-            cls,
-            images=None,
-            prompt="",
-            system_prompt="",
-            previous_response_id="",
-            bypass=False,
-            host="localhost",
-            port=1234,
-            timeout_seconds=600,
-            api_token="",
-            config=None,
-            max_image_dimension=2048,
-            debug=False,
+        cls,
+        images=None,
+        load_config=None,
+        inference_config=None,
+        prompt="",
+        system_prompt="",
+        previous_response=None,
+        bypass=False,
+        host="localhost",
+        port=1234,
+        timeout_seconds=600,
+        api_token="",
+        store=False,
+        max_image_dimension=2048,
+        debug=False,
     ) -> io.NodeOutput:
+        # Reset progress tracking
+        _last_progress["progress"] = 0.0
+
+        # Resolve configs
+        load_cfg = cls._resolve_load_config(load_config)
+        inf_cfg = cls._resolve_inference_config(inference_config)
+
         # Phase 1: Normalize inputs & parse image batch
-        prompt, system_prompt, previous_response_id, host, api_token, cfg, model_key = \
-            cls._normalize_inputs(prompt, system_prompt, previous_response_id, host, api_token, config, debug)
+        prompt, system_prompt, response_id, host, api_token, cfg, model_key = (
+            cls._normalize_inference_inputs(
+                prompt,
+                system_prompt,
+                previous_response,
+                host,
+                api_token,
+                inf_cfg,
+                debug,
+            )
+        )
         image_list = cls._parse_image_batch(images)
         debug = bool(debug)
 
         # Phase 2: Bypass mode
         if bypass:
-            return cls._handle_bypass_mode(images, prompt, system_prompt, previous_response_id, debug)
+            return cls._handle_bypass_mode(
+                images, load_cfg, inf_cfg, prompt, system_prompt, previous_response, debug
+            )
 
         # Phase 3: Input validation
-        error = cls._validate_inputs(port, timeout_seconds, host, model_key)
+        _progress_callback(0.05, "Validating inputs...")
+        error = cls._validate_network_inputs(port, timeout_seconds, host, model_key)
         if error:
-            return cls._error_output(images, error)
+            _progress_callback(0.0, "Validation error")
+            return cls._error_output(images, load_cfg, error)
 
         # Phase 4: Model resolution
-        effective_model, models_list, error = cls._resolve_model(model_key, host, port, api_token, debug)
+        _progress_callback(0.15, "Resolving model...")
+        effective_model, models_list, error = cls._resolve_model(
+            model_key, host, port, api_token, debug
+        )
         if error:
-            return cls._error_output(images, error)
+            _progress_callback(0.0, "Model resolution error")
+            return cls._error_output(images, load_cfg, error)
 
         # Phase 5: Model capabilities (non-fatal – returns {} on error)
         model_capabilities = cls._get_model_capabilities(
@@ -749,34 +960,90 @@ class LMStudioBridgeNode(io.ComfyNode):
             image_list, model_capabilities, effective_model, debug, max_image_dimension
         )
         if error:
-            return cls._error_output(images, error)
+            return cls._error_output(images, load_cfg, error)
 
         # Phase 7: Build input data and full payload
         input_data = cls._build_input_data(prompt, processed_images)
         payload = cls._build_payload(
-            effective_model, input_data, system_prompt, cfg, previous_response_id,
-            model_capabilities, debug
+            effective_model,
+            input_data,
+            system_prompt,
+            cfg,
+            previous_response,
+            model_capabilities,
+            debug,
+            store=store,
         )
 
-        # Phase 8: Ensure model is loaded (with brief post-load pause)
+        # Phase 8: Ensure model is loaded with progress reporting
+        # Progress during preload is capped at 0.5 so SSE events can clamp
+        # against it (max(0.1, 0.5) = 0.5) and smoothly continue to 1.0
+        # without overshooting.
+        _progress_callback(0.1, "Starting...")
         load_error = cls._ensure_model_loaded(
-            effective_model, host, port, api_token, debug, timeout_seconds, models_list
+            effective_model,
+            host,
+            port,
+            api_token,
+            debug,
+            timeout_seconds,
+            models_list,
+            _progress_callback,
         )
         if load_error:
-            return cls._error_output(images, load_error)
-        time.sleep(0.5)
+            return cls._error_output(images, load_cfg, load_error)
 
-        # Phase 9: Debug log of the request payload
+        # Heartbeat during the 0.5s delay after model load to keep the
+        # progress bar visually alive (LM Studio needs ~0.5s to finalise
+        # model state after ensure_model_loaded completes).
+        # Clamp to 0.5 max so SSE events can clamp against this value
+        # and smoothly continue from 0.5 to 1.0.
+        heartbeat_interval = 0.1
+        heartbeat_count = 0
+        while heartbeat_count < 5:
+            _last_progress["progress"] = min(_last_progress["progress"] + 0.05, 0.5)
+            _api_sync.execution.set_progress(
+                value=_last_progress["progress"], max_value=1.0
+            )
+            time.sleep(heartbeat_interval)
+            heartbeat_count += 1
+
+        # Phase 9: Debug log of model load metadata and request payload
+        if debug:
+            meta = get_model_metadata(host, port, effective_model)
+            if meta:
+                instance_id = meta.get("instance_id", "N/A")
+                load_time = meta.get("load_time_seconds", "N/A")
+                ctx_len = meta.get("load_config", {}).get("context_length", "N/A")
+                print(
+                    f"[LM Studio Bridge] Model loaded: "
+                    f"instance_id={instance_id}, "
+                    f"load_time={load_time}s, "
+                    f"context_length={ctx_len}"
+                )
+            else:
+                print(
+                    f"[LM Studio Bridge] Model loaded (metadata not available)"
+                )
+
+        # Phase 10: Debug log of the request payload
         if debug:
             cls._log_debug_payload(payload)
 
-        # Phase 10: Send request
+        # Phase 11: Send request (non-streaming)
         headers = cls._build_headers(api_token)
         data, error = cls._send_chat_request(
-            host, port, payload, headers, timeout_seconds, debug
+            host,
+            port,
+            payload,
+            headers,
+            timeout_seconds,
+            debug,
         )
         if error:
-            return cls._error_output(images, error)
+            return cls._error_output(images, load_cfg, error)
 
-        # Phase 11: Parse and return the response
-        return cls._parse_response(images, data, debug)
+        # Phase 12: Parse and return the response
+        # Ensure final progress is reported
+        _progress_callback(1.0, "Complete")
+        return cls._parse_response(images, load_cfg, inf_cfg, data, debug)
