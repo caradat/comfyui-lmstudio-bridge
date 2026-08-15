@@ -17,7 +17,7 @@ class LMStudioSplitInferenceConfigNode(io.ComfyNode):
         return io.Schema(
             node_id="caradat.LMStudioSplitInferenceConfig",
             display_name="LM Studio Split Inference Config",
-            category="caradat",
+            category="caradat/LMStudio",
             description=(
                 "Decomposes an LMS_INFERENCE_CONFIG object into individual "
                 "parameter outputs (model_key, temperature, top_p, etc.)."

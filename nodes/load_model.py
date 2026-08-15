@@ -107,7 +107,7 @@ class LMStudioLoadModelNode(io.ComfyNode):
         return io.Schema(
             node_id="caradat.LMStudioLoadModel",
             display_name="LM Studio Load Model",
-            category="caradat",
+            category="caradat/LMStudio",
             description=(
                 "Explicitly loads the model specified in the load config and "
                 "passes the inference config through. Useful for preloading "

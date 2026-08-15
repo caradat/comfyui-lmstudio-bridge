@@ -21,7 +21,7 @@ class LMStudioInferenceConfigNode(io.ComfyNode):
         return io.Schema(
             node_id="caradat.LMStudioInferenceConfig",
             display_name="LM Studio Config (Inference)",
-            category="caradat",
+            category="caradat/LMStudio",
             description=(
                 "Collects model selection and sampling parameters into a single "
                 "LMS_INFERENCE_CONFIG object."

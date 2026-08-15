@@ -17,7 +17,7 @@ class LMStudioLoadConfigNode(io.ComfyNode):
         return io.Schema(
             node_id="caradat.LMStudioLoadConfig",
             display_name="LM Studio Config (Load)",
-            category="caradat",
+            category="caradat/LMStudio",
             description=(
                 "Creates an LMS_LOAD_CONFIG with model loading parameters. "
                 "Connect to Load Model node for custom GPU/memory settings."

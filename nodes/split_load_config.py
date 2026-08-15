@@ -17,7 +17,7 @@ class LMStudioSplitLoadConfigNode(io.ComfyNode):
         return io.Schema(
             node_id="caradat.LMStudioSplitLoadConfig",
             display_name="LM Studio Split Load Config",
-            category="caradat",
+            category="caradat/LMStudio",
             description=(
                 "Decomposes an LMS_LOAD_CONFIG object into individual "
                 "parameter outputs (model_key, context_length, flash_attention, etc.)."

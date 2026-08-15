@@ -10,6 +10,7 @@ from .load_config import LMStudioLoadConfigNode
 from .load_model import LMStudioLoadModelNode
 from .split_inference_config import LMStudioSplitInferenceConfigNode
 from .split_load_config import LMStudioSplitLoadConfigNode
+from .model_selector import LMStudioModelSelectorNode
 
 __all__ = [
     "LMStudioBridgeNode",
@@ -19,6 +20,7 @@ __all__ = [
     "LMStudioLoadModelNode",
     "LMStudioSplitInferenceConfigNode",
     "LMStudioSplitLoadConfigNode",
+    "LMStudioModelSelectorNode",
 ]
 
 
@@ -34,6 +36,7 @@ class LMStudioBridgeExtension(ComfyExtension):
             LMStudioLoadModelNode,
             LMStudioSplitInferenceConfigNode,
             LMStudioSplitLoadConfigNode,
+            LMStudioModelSelectorNode,
         ]
 
 

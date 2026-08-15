@@ -206,6 +206,7 @@ def fetch_models_list(
     port: int,
     api_token: str,
     debug: bool = False,
+    bypass_cache: bool = False,
 ) -> tuple[list, str | None]:
     """Fetch the list of available models from the LM Studio server with caching.
 
@@ -221,6 +222,10 @@ def fetch_models_list(
         port: The server port.
         api_token: The API token for authentication.
         debug: Whether to print debug messages.
+        bypass_cache: If True, skip thread-local cache and make a direct HTTP
+            request. Required when calling from non-execution threads (e.g.
+            API endpoints or background tasks) where the thread-local cache
+            would be in a different thread than the caller.
 
     Returns:
         A tuple containing the list of models and an error message (or None on success).
@@ -228,16 +233,17 @@ def fetch_models_list(
     cache_key = f"{host}:{port}:{api_token}"
     cache = get_cache()
 
-    # Check cache validity (60s TTL)
-    current_time = time.time()
-    if (
-        cache_key in cache["models"]
-        and cache_key in cache["last_fetch_time"]
-        and current_time - cache["last_fetch_time"][cache_key] < 60
-    ):
-        if debug:
-            print(f"[LM Studio Bridge] Using cached models list for {cache_key}")
-        return cache["models"][cache_key], None
+    # Check cache validity (60s TTL) — skip if bypass_cache is True
+    if not bypass_cache:
+        current_time = time.time()
+        if (
+            cache_key in cache["models"]
+            and cache_key in cache["last_fetch_time"]
+            and current_time - cache["last_fetch_time"][cache_key] < 60
+        ):
+            if debug:
+                print(f"[LM Studio Bridge] Using cached models list for {cache_key}")
+            return cache["models"][cache_key], None
 
     # Perform the HTTP request
     base_url = f"http://{host}:{port}"
@@ -254,9 +260,10 @@ def fetch_models_list(
         data = resp.json()
         models = data.get("models", [])
 
-        # Cache the successful response
-        cache["models"][cache_key] = models
-        cache["last_fetch_time"][cache_key] = current_time
+        # Cache the successful response (only if not bypassing)
+        if not bypass_cache:
+            cache["models"][cache_key] = models
+            cache["last_fetch_time"][cache_key] = time.time()
 
         return models, None
 

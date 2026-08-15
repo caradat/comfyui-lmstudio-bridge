@@ -1,5 +1,7 @@
 """core package — shared utilities for LM Studio Bridge."""
 
+from . import api
+
 from .types import (
     LMSLoadConfig,
     LMSInferenceConfig,

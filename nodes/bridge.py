@@ -50,7 +50,7 @@ class LMStudioBridgeNode(io.ComfyNode):
         return io.Schema(
             node_id="caradat.LMStudioBridge",
             display_name="LM Studio Bridge",
-            category="caradat",
+            category="caradat/LMStudio",
             description="Integrates with LM Studio's REST API for local LLM inference.",
             inputs=[
                 io.Image.Input(
