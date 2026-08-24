@@ -351,10 +351,10 @@ class LMStudioBridgeNode(io.ComfyNode):
                 # fetch error is treated as fatal here
                 return model_key, models_list, error
             valid_keys = [m.get("key") for m in models_list if isinstance(m, dict)]
-            if debug:
-                print("[LM Studio Bridge] DEBUG: === All models from LM Studio ===")
+            if debug and models_list:
+                # Only print info for the selected model, not the full catalog
                 for m in models_list:
-                    if isinstance(m, dict):
+                    if isinstance(m, dict) and m.get("key") == model_key:
                         mkey = m.get("key", "unknown")
                         mname = m.get("display_name", "")
                         mtype = m.get("type", "unknown")
@@ -365,7 +365,7 @@ class LMStudioBridgeNode(io.ComfyNode):
                             f"  [{mtype}] key={mkey} name={mname} "
                             f"loaded_instances={loaded} max_context={ctx} capabilities={caps!r}"
                         )
-                print("[LM Studio Bridge] DEBUG: === End of models list ===")
+                        break
             if model_key not in valid_keys:
                 error_msg = (
                     f"Error: Model key '{model_key}' not found in LM Studio. "
@@ -379,10 +379,10 @@ class LMStudioBridgeNode(io.ComfyNode):
             host, port, model_key, api_token, debug
         )
         # Reorder to (effective_model, models_list, error)
-        if debug and models_list:
-            print("[LM Studio Bridge] DEBUG: === All models from LM Studio ===")
+        if debug and models_list and effective_model:
+            # Only print info for the resolved model, not the full catalog
             for m in models_list:
-                if isinstance(m, dict):
+                if isinstance(m, dict) and m.get("key") == effective_model:
                     mkey = m.get("key", "unknown")
                     mname = m.get("display_name", "")
                     mtype = m.get("type", "unknown")
@@ -393,7 +393,7 @@ class LMStudioBridgeNode(io.ComfyNode):
                         f"  [{mtype}] key={mkey} name={mname} "
                         f"loaded_instances={loaded} max_context={ctx} capabilities={caps!r}"
                     )
-            print("[LM Studio Bridge] DEBUG: === End of models list ===")
+                    break
         return effective_model, models_list, error
 
     @classmethod

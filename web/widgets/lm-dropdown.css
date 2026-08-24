@@ -1,0 +1,121 @@
+/**
+ * LM Studio Custom Dropdown — Shared Styles
+ *
+ * Import this in your extension JS:
+ *   import "./widgets/lm-dropdown.css";
+ *
+ * Or load dynamically:
+ *   const link = document.createElement("link");
+ *   link.rel = "stylesheet";
+ *   link.href = "/extensions/comfyui-lmstudio-bridge/web/widgets/lm-dropdown.css";
+ *   document.head.appendChild(link);
+ */
+
+/* --- Custom dropdown --- */
+
+.lm-dropdown-wrapper {
+    flex: 1;
+    min-width: 0;
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    z-index: 1000;
+}
+
+.lm-dropdown-input {
+    width: 100%;
+    box-sizing: border-box;
+    padding: 4px 8px;
+    background: #2a2a2a;
+    color: #e0e0e0;
+    border: 1px solid rgba(255, 255, 255, 0.15);
+    border-radius: 4px 4px 0 0;
+    font-size: 12px;
+    font-family: inherit;
+    outline: none;
+    cursor: pointer;
+    transition: border-color 0.15s ease;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.lm-dropdown-input:focus {
+    border-color: #4a90d9;
+    box-shadow: 0 0 0 2px rgba(74, 144, 217, 0.2);
+}
+
+.lm-dropdown-arrow {
+    position: absolute;
+    right: 8px;
+    top: 50%;
+    transform: translateY(-50%);
+    font-size: 8px;
+    color: #888;
+    pointer-events: none;
+    transition: transform 0.15s ease;
+}
+
+.lm-dropdown-arrow.open {
+    transform: translateY(-50%) rotate(180deg);
+}
+
+/* Dropdown list panel */
+.lm-dropdown-list {
+    position: absolute;
+    top: 100%;
+    left: 0;
+    right: 0;
+    max-width: 100%;
+    max-height: 250px;
+    overflow-y: auto;
+    background: #1e1e1e;
+    border: 1px solid rgba(255, 255, 255, 0.15);
+    border-top: none;
+    border-radius: 0 0 4px 4px;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
+    z-index: 1001;
+    padding: 4px 0;
+    display: none;
+}
+
+/* Dropdown items */
+.lm-dropdown-item {
+    padding: 6px 12px;
+    color: #e0e0e0;
+    font-size: 12px;
+    cursor: pointer;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    transition: background 0.1s ease;
+    max-width: 100%;
+    box-sizing: border-box;
+}
+
+.lm-dropdown-item:hover {
+    background: rgba(74, 144, 217, 0.2);
+}
+
+.lm-dropdown-item.selected {
+    background: rgba(74, 144, 217, 0.3);
+    color: #fff;
+}
+
+/* Dropdown scrollbars */
+.lm-dropdown-list::-webkit-scrollbar {
+    width: 6px;
+}
+
+.lm-dropdown-list::-webkit-scrollbar-track {
+    background: transparent;
+}
+
+.lm-dropdown-list::-webkit-scrollbar-thumb {
+    background: rgba(255, 255, 255, 0.2);
+    border-radius: 3px;
+}
+
+.lm-dropdown-list::-webkit-scrollbar-thumb:hover {
+    background: rgba(255, 255, 255, 0.3);
+}

@@ -144,14 +144,14 @@ class LMStudioUnloadModels(io.ComfyNode):
         if not is_valid_host(host):
             error_msg = f"Invalid host: {host}. Only localhost and private IP addresses are permitted."
             if debug:
-                print(f"[LM Studio Unload] {error_msg}")
+                print(f"[LM Studio Unload Models] {error_msg}")
             return io.NodeOutput(data, error_msg, ui=ui.PreviewText(error_msg, cls=cls))
 
         # Fetch current model list (cached)
         models_list, error = fetch_models_list(host, port, api_token, debug)
         if error:
             if debug:
-                print(f"[LM Studio Unload] {error}")
+                print(f"[LM Studio Unload Models] {error}")
             return io.NodeOutput(data, error, ui=ui.PreviewText(error, cls=cls))
 
         # Get list of loaded models
@@ -212,14 +212,14 @@ class LMStudioUnloadModels(io.ComfyNode):
                             break
                     if debug:
                         print(
-                            f"[LM Studio Unload] Keeping {len(matching_instance_ids)} model(s) "
+                            f"[LM Studio Unload Models] Keeping {len(matching_instance_ids)} model(s) "
                             f"with matching config: {kept_model_display} (kept via 'data' input)"
                         )
                 else:
                     # Model not loaded — load it first, then unload everything else
                     if debug:
                         print(
-                            f"[LM Studio Unload] Model '{target_config.model_key}' not loaded. Loading with provided config..."
+                            f"[LM Studio Unload Models] Model '{target_config.model_key}' not loaded. Loading with provided config..."
                         )
                     # Extract load params (filter out None values)
                     load_params = {
@@ -275,7 +275,7 @@ class LMStudioUnloadModels(io.ComfyNode):
                             break
                     if debug and not kept_model_display:
                         print(
-                            f"[LM Studio Unload] Model '{target_config.model_key}' loaded but not found in catalog"
+                            f"[LM Studio Unload Models] Model '{target_config.model_key}' loaded but not found in catalog"
                         )
 
         total_models = len(loaded_instance_ids)
@@ -284,12 +284,12 @@ class LMStudioUnloadModels(io.ComfyNode):
         if debug:
             if kept_model_display:
                 print(
-                    f"[LM Studio Unload] Found {total_models} loaded models, keeping {total_models - unloading_count}, unloading {unloading_count}"
+                    f"[LM Studio Unload Models] Found {total_models} loaded models, keeping {total_models - unloading_count}, unloading {unloading_count}"
                 )
             else:
-                print(f"[LM Studio Unload] Found {total_models} loaded models")
+                print(f"[LM Studio Unload Models] Found {total_models} loaded models")
             for instance_id in instance_ids_to_unload:
-                print(f"[LM Studio Unload] Will unload: {instance_id}")
+                print(f"[LM Studio Unload Models] Will unload: {instance_id}")
 
         # Unload each model instance
         unload_errors = []
@@ -302,8 +302,8 @@ class LMStudioUnloadModels(io.ComfyNode):
 
             try:
                 if debug:
-                    print(f"[LM Studio Unload] Unloading model: {instance_id}")
-                    print(f"[LM Studio Unload] Sending request to {url}")
+                    print(f"[LM Studio Unload Models] Unloading model: {instance_id}")
+                    print(f"[LM Studio Unload Models] Sending request to {url}")
 
                 response = get_session().post(
                     url,
@@ -313,31 +313,31 @@ class LMStudioUnloadModels(io.ComfyNode):
                 )
 
                 if debug:
-                    print(f"[LM Studio Unload] Response status: {response.status_code}")
+                    print(f"[LM Studio Unload Models] Response status: {response.status_code}")
 
                 response.raise_for_status()
             except requests.exceptions.ConnectionError:
                 err = f"Cannot connect to LM Studio server at {host}:{port}"
                 unload_errors.append(err)
                 if debug:
-                    print(f"[LM Studio Unload] Error unloading {instance_id}: {err}")
+                    print(f"[LM Studio Unload Models] Error unloading {instance_id}: {err}")
             except requests.exceptions.Timeout:
                 err = (
                     f"Request to unload model timed out after {timeout_seconds} seconds"
                 )
                 unload_errors.append(err)
                 if debug:
-                    print(f"[LM Studio Unload] Error unloading {instance_id}: {err}")
+                    print(f"[LM Studio Unload Models] Error unloading {instance_id}: {err}")
             except requests.exceptions.RequestException as e:
                 err = f"Failed to unload model: {str(e)}"
                 unload_errors.append(err)
                 if debug:
-                    print(f"[LM Studio Unload] Error unloading {instance_id}: {err}")
+                    print(f"[LM Studio Unload Models] Error unloading {instance_id}: {err}")
             except Exception as e:
                 err = f"Unexpected error unloading model: {str(e)}"
                 unload_errors.append(err)
                 if debug:
-                    print(f"[LM Studio Unload] Error unloading {instance_id}: {err}")
+                    print(f"[LM Studio Unload Models] Error unloading {instance_id}: {err}")
 
         # Invalidate cache before fetching again to confirm unloading
         invalidate_cache(host, port, api_token)
@@ -347,7 +347,7 @@ class LMStudioUnloadModels(io.ComfyNode):
         models_after_str = format_loaded_models_list(models_list_after)
 
         if debug:
-            print(f"[LM Studio Unload] Models after unloading: {models_after_str}")
+            print(f"[LM Studio Unload Models] Models after unloading: {models_after_str}")
 
         # Prepare result message
         if unload_errors:

@@ -171,7 +171,7 @@ def is_model_loaded(
         if current_time - cached_time < _MODEL_LOADED_CACHE_TTL:
             if debug:
                 print(
-                    f"[LM Studio Bridge] Model '{model_key}' loaded check cached: {is_loaded}"
+                    f"[LM Studio Client] Model '{model_key}' loaded check cached: {is_loaded}"
                 )
             return is_loaded
 
@@ -180,7 +180,7 @@ def is_model_loaded(
     if error:
         if debug:
             print(
-                f"[LM Studio Bridge] Error checking model '{model_key}' loaded status: {error}"
+                f"[LM Studio Client] Error checking model '{model_key}' loaded status: {error}"
             )
         _model_loaded_cache[cache_key] = (False, current_time)
         return False
@@ -197,7 +197,7 @@ def is_model_loaded(
     # 4. Store in module-level cache for future queries
     _model_loaded_cache[cache_key] = (is_loaded, current_time)
     if debug:
-        print(f"[LM Studio Bridge] Model '{model_key}' loaded check: {is_loaded}")
+        print(f"[LM Studio Client] Model '{model_key}' loaded check: {is_loaded}")
     return is_loaded
 
 
@@ -242,7 +242,7 @@ def fetch_models_list(
             and current_time - cache["last_fetch_time"][cache_key] < 60
         ):
             if debug:
-                print(f"[LM Studio Bridge] Using cached models list for {cache_key}")
+                print(f"[LM Studio Client] Using cached models list for {cache_key}")
             return cache["models"][cache_key], None
 
     # Perform the HTTP request
@@ -254,7 +254,7 @@ def fetch_models_list(
 
     try:
         if debug:
-            print(f"[LM Studio Bridge] Fetching models list from {url}")
+            print(f"[LM Studio Client] Fetching models list from {url}")
         resp = get_session().get(url, headers=headers, timeout=(5, 5))
         resp.raise_for_status()
         data = resp.json()
@@ -311,7 +311,7 @@ def send_chat_request(
     url = f"http://{host}:{port}" + LMSTUDIO_API_CHAT_ENDPOINT
 
     if debug:
-        print(f"[LM Studio Bridge] Sending request to {url}")
+        print(f"[LM Studio Client] Sending request to {url}")
 
     return _send_non_streaming_chat(url, payload, headers, timeout_seconds, debug, max_retries)
 
@@ -350,7 +350,7 @@ def send_chat_request_streamed(
     url = f"http://{host}:{port}" + LMSTUDIO_API_CHAT_ENDPOINT
 
     if debug:
-        print(f"[LM Studio Bridge] Sending streaming request to {url}")
+        print(f"[LM Studio Client] Sending streaming request to {url}")
 
     return _send_sse_chat(
         url, payload, headers, timeout_seconds, debug, max_retries,
@@ -391,7 +391,7 @@ def _send_sse_chat(
     stream_payload = {**payload, "stream": True}
 
     if debug:
-        print("[LM Studio Bridge] Using SSE streaming for progress tracking")
+        print("[LM Studio Client] Using SSE streaming for progress tracking")
 
     # Retry loop for transient 400 (model loading in progress)
     for attempt in range(max_retries + 1):
@@ -405,12 +405,12 @@ def _send_sse_chat(
             )
 
             if debug:
-                print(f"[LM Studio Bridge] SSE response status: {response.status_code}")
+                print(f"[LM Studio Client] SSE response status: {response.status_code}")
 
             if response.status_code == 400 and attempt < max_retries:
                 if debug:
                     print(
-                        f"[LM Studio Bridge] 400 Bad Request (attempt {attempt + 1}/{max_retries + 1}), "
+                        f"[LM Studio Client] 400 Bad Request (attempt {attempt + 1}/{max_retries + 1}), "
                         "retrying in 1s..."
                     )
                 time.sleep(1.0)
@@ -741,12 +741,12 @@ def _send_non_streaming_chat(
             )
 
             if debug:
-                print(f"[LM Studio Bridge] Response status: {response.status_code}")
+                print(f"[LM Studio Client] Response status: {response.status_code}")
 
             if response.status_code == 400 and attempt < max_retries:
                 if debug:
                     print(
-                        f"[LM Studio Bridge] 400 Bad Request (attempt {attempt + 1}/{max_retries + 1}), "
+                        f"[LM Studio Client] 400 Bad Request (attempt {attempt + 1}/{max_retries + 1}), "
                         "retrying in 1s..."
                     )
                 time.sleep(1.0)
@@ -839,9 +839,9 @@ def load_model_with_progress(
                 resp_data = None
             if debug:
                 print(
-                    f"[LM Studio Bridge] Model '{model_key}' load accepted (status {response.status_code})"
+                    f"[LM Studio Client] Model '{model_key}' load accepted (status {response.status_code})"
                 )
-                print("[LM Studio Bridge] === Full /models/load Response ===")
+                print("[LM Studio Client] === Full /models/load Response ===")
                 if resp_data:
                     print(f"  Keys: {list(resp_data.keys())}")
                     for key, value in resp_data.items():
@@ -849,14 +849,14 @@ def load_model_with_progress(
                         if len(val_str) > 200:
                             val_str = val_str[:200] + "..."
                         print(f"  {key}: {val_str!r}")
-                    print("[LM Studio Bridge] === End of /models/load Response ===")
+                    print("[LM Studio Client] === End of /models/load Response ===")
                 else:
                     print("  (resp_data is None — JSON parse failed)")
             return 0.4, "Loading model...", True, resp_data
 
         error_text = response.text.strip()[:200] if response.text else "Unknown error"
         if debug:
-            print(f"[LM Studio Bridge] Load request failed: {error_text}")
+            print(f"[LM Studio Client] Load request failed: {error_text}")
         return 0.0, f"Load failed: {error_text}", False, None
 
     except requests.exceptions.ConnectionError:

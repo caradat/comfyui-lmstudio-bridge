@@ -220,7 +220,7 @@ def preload_model_with_progress(
                                     "context_length", "N/A"
                                 )
                                 print(
-                                    f"[LM Studio Bridge] Metadata cached: "
+                                    f"[LM Studio Models] Metadata cached: "
                                     f"instance_id={_instance_id}, "
                                     f"load_time={_load_time}s, "
                                     f"context_length={_ctx_len}"
@@ -228,7 +228,7 @@ def preload_model_with_progress(
 
                         if debug:
                             print(
-                                f"[LM Studio Load Model] Model '{model_key}' confirmed after {poll + 1} poll(s)."
+                                f"[LM Studio Models] Model '{model_key}' confirmed after {poll + 1} poll(s)."
                             )
                         return True, f"Model '{model_key}' loaded successfully."
 
@@ -239,7 +239,7 @@ def preload_model_with_progress(
                 progress_callback(interim_progress, "Confirming load...")
             if debug:
                 print(
-                    f"[LM Studio Load Model] Waiting for confirmation (attempt {poll + 1}/{poll_attempts})"
+                    f"[LM Studio Models] Waiting for confirmation (attempt {poll + 1}/{poll_attempts})"
                 )
             time.sleep(poll_delay)
 
@@ -317,12 +317,12 @@ def find_fallback_model(
     if len(llm_models) > 1:
         if debug:
             print(
-                f"[LM Studio Bridge] Multiple LLMs available, no loaded models. Using first: {model_id}"
+                f"[LM Studio Models] Multiple LLMs available, no loaded models. Using first: {model_id}"
             )
     else:
         if debug:
             print(
-                f"[LM Studio Bridge] No loaded_instances found, relying on JIT loading for: {model_id}"
+                f"[LM Studio Models] No loaded_instances found, relying on JIT loading for: {model_id}"
             )
     return model_id, None
 
@@ -378,7 +378,7 @@ def ensure_model_loaded(
                 if loaded_instances and len(loaded_instances) > 0:
                     if debug:
                         print(
-                            f"[LM Studio Bridge] Model '{model_key}' confirmed loaded via passed models_list."
+                            f"[LM Studio Models] Model '{model_key}' confirmed loaded via passed models_list."
                         )
                     return True
                 break
@@ -388,7 +388,7 @@ def ensure_model_loaded(
     if cached_loaded:
         if debug:
             print(
-                f"[LM Studio Bridge] Model '{model_key}' confirmed loaded via client.py cache."
+                f"[LM Studio Models] Model '{model_key}' confirmed loaded via client.py cache."
             )
         return True
 
@@ -398,7 +398,7 @@ def ensure_model_loaded(
 
     # Do NOT unload other models: LM Studio supports multiple simultaneous loads.
     if debug:
-        print(f"[LM Studio Bridge] Model '{model_key}' is not loaded. Preloading...")
+        print(f"[LM Studio Models] Model '{model_key}' is not loaded. Preloading...")
 
     success, _ = preload_model_with_progress(
         host,
@@ -416,7 +416,7 @@ def ensure_model_loaded(
         _last_loaded_model[host_port] = model_key
         if debug:
             print(
-                f"[LM Studio Bridge] Remembered last loaded model for this host: {model_key}"
+                f"[LM Studio Models] Remembered last loaded model for this host: {model_key}"
             )
 
         # Invalidate cached status so next check will be fresh
@@ -466,7 +466,7 @@ def get_effective_model(
     for attempt in range(max_retries):
         if attempt > 0 and debug:
             print(
-                f"[LM Studio Bridge] Retry attempt {attempt}/{max_retries - 1} waiting for loaded model..."
+                f"[LM Studio Models] Retry attempt {attempt}/{max_retries - 1} waiting for loaded model..."
             )
 
         models_list, error = fetch_models_list(host, port, api_token, debug)
@@ -477,7 +477,7 @@ def get_effective_model(
             if attempt < max_retries - 1:
                 if debug:
                     print(
-                        f"[LM Studio Bridge] Models list empty, retrying in {retry_delay}s..."
+                        f"[LM Studio Models] Models list empty, retrying in {retry_delay}s..."
                     )
                 time.sleep(retry_delay)
                 continue
@@ -495,20 +495,20 @@ def get_effective_model(
             if len(loaded_models) > 1:
                 if debug:
                     print(
-                        f"[LM Studio Bridge] WARNING: Multiple LLMs loaded ({', '.join(loaded_models)}), using first: {loaded_models[0]}"
+                        f"[LM Studio Models] WARNING: Multiple LLMs loaded ({', '.join(loaded_models)}), using first: {loaded_models[0]}"
                     )
                 return loaded_models[0], None, models_list
 
             if debug:
                 print(
-                    f"[LM Studio Bridge] Found loaded LLM: {loaded_models[0]} (attempt {attempt + 1})"
+                    f"[LM Studio Models] Found loaded LLM: {loaded_models[0]} (attempt {attempt + 1})"
                 )
             return loaded_models[0], None, models_list
 
         if attempt < max_retries - 1:
             if debug:
                 print(
-                    f"[LM Studio Bridge] No loaded LLMs yet, retrying in {retry_delay}s..."
+                    f"[LM Studio Models] No loaded LLMs yet, retrying in {retry_delay}s..."
                 )
             time.sleep(retry_delay)
 
@@ -520,7 +520,7 @@ def get_effective_model(
     if last_loaded:
         if debug:
             print(
-                f"[LM Studio Bridge] No loaded LLMs found, preferring last loaded model: {last_loaded}"
+                f"[LM Studio Models] No loaded LLMs found, preferring last loaded model: {last_loaded}"
             )
         # Check if last_loaded is still in the catalog
         for model in models_list:
@@ -566,7 +566,7 @@ def get_model_capabilities(
             reasoning_supported = "reasoning" in capabilities
             if debug:
                 print(
-                    f"[LM Studio Bridge] Model {model_key} reasoning support: {reasoning_supported}"
+                    f"[LM Studio Models] Model {model_key} reasoning support: {reasoning_supported}"
                 )
             return capabilities, None
 
