@@ -202,9 +202,21 @@ Fixed and covered by targeted mocked runtime checks against the Desktop ComfyUI 
 - `pyproject.toml` reads runtime dependencies from `requirements.txt` and no longer
   requests `comfy_api` from PyPI.
 
+## Verification completed
+
+- An isolated ComfyUI 0.22.3 server loaded all eight nodes using the Desktop Python 3.12
+  runtime. The split-inference schema exposed nine outputs.
+- Both CSS resources and the model-selector JavaScript returned HTTP 200; the PromptServer
+  model endpoint returned the live LM Studio catalog, and a public host was rejected with
+  HTTP 400.
+- Real `/prompt` workflows completed text generation (`BRIDGE_OK`), vision recognition of a
+  red image (`Red`), and a two-Bridge stored-chat continuation that recalled its code word.
+- Targeted mocked checks also covered fresh polling/retries, Load Model error outputs,
+  `min_p`, SSE terminal handling and null capabilities.
+
 Still open:
 
 - Model-formatting helpers remain duplicated between `core/api.py` and
   `nodes/model_selector.py`.
-- Full interactive ComfyUI and LM Studio workflow verification is a separate final check;
-  static and mocked checks must not be described as an end-to-end user workflow.
+- Live unload was not run to preserve the user's loaded model, and the dropdown was not
+  manually clicked in a browser. Static-resource and backend endpoint checks passed.
