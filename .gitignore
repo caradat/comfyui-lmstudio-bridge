@@ -42,6 +42,8 @@ yarn-debug.log*
 yarn-error.log*
 
 # Python
+.venv/
+.ruff_cache/
 *.pyc
 .pytest_cache/
 .coverage

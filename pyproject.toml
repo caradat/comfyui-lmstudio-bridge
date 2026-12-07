@@ -4,15 +4,15 @@ description = "A bridge for ComfyUI to seamlessly integrate with LM Studio's cap
 version = "1.0.0"
 license = { file = "LICENSE" }
 requires-python = ">=3.10"
-dependencies = [
-    "requests",
-    "comfy_api>=0.0.2",
-]
+dynamic = ["dependencies"]
 
 [project.urls]
 Repository = "https://github.com/caradat/comfyui-lmstudio-bridge"
-#  Used by Comfy Registry https://comfyregistry.org
 
+[tool.setuptools.dynamic]
+dependencies = { file = ["requirements.txt"] }
+
+# Used by Comfy Registry https://comfyregistry.org
 [tool.comfy]
 PublisherId = "caradat"
 DisplayName = "comfyui-lmstudio-bridge"
