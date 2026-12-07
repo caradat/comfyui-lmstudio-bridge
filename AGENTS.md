@@ -14,42 +14,44 @@ live in `.gigacode/rules/`, and detailed skills live in `.gigacode/skills/`.
 
 ## Required reading before changes
 
-Read `.gigacode/rules/LMBridge_Notes.md` before changing node behavior, transport,
-configuration objects or frontend integration. In addition, load every row that matches
-the work area. Do not make design decisions from memory or from another project's rules.
+Read `.gigacode/rules/LMBridge_Notes.md` and invoke `skill:lmstudio-bridge` before changing
+node behavior, transport, configuration objects or frontend integration. In addition, load
+every row that matches the work area. Do not make design decisions from memory or from
+another project's rules.
 
 | Work area | Required reading or action |
 |---|---|
-| Root `__init__.py`, `nodes/**`, backend structure | `.gigacode/rules/ComfyUI_Base.md` — read the relevant sections, especially file responsibilities and validation |
-| `core/types.py`, node schemas, custom types, `NodeOutput` | `.gigacode/rules/ComfyUI_DATA.md` — relevant type and return-value sections |
-| `core/client.py`, `core/models.py`, LM Studio payloads, loading, reasoning, SSE | `.gigacode/rules/LMSTUDIO-API.md`, then invoke `skill:lmstudio-api` |
+| Root `__init__.py`, `nodes/**`, backend structure | `.gigacode/rules/ComfyUI_Base.md`, then `skill:comfyui-backend` — relevant sections |
+| `core/types.py`, node schemas, custom types, `NodeOutput` | `.gigacode/rules/ComfyUI_DATA.md`, then `skill:comfyui-data` — relevant sections |
+| `core/client.py`, `core/models.py`, LM Studio payloads, loading, reasoning, SSE | `.gigacode/rules/LMSTUDIO-API.md`, then `skill:lmstudio-api` |
 | `core/api.py`, `core/validation.py`, authentication or host handling | `.gigacode/rules/LMSTUDIO-API.md`, `skill:lmstudio-api`, and LMBridge security rules |
 | `core/image.py` | LMBridge image-processing rules and `skill:lmstudio-api` for image input format |
-| `web/**`, widgets, CSS, JS ↔ Python communication | `.gigacode/rules/ComfyUI_JS_Base.md` and `.gigacode/rules/ComfyUI_JS_Widgets.md` — relevant sections including cleanup |
-| IDE and interpreter configuration | `.gigacode/rules/ComfyUI_IDE.md` |
+| `web/**`, widgets, CSS, JS ↔ Python communication | Both ComfyUI JS digests, then `skill:comfyui-js` and `skill:comfyui-widgets` — relevant sections including cleanup |
+| IDE, Python, venv and interpreter configuration | `.gigacode/rules/ComfyUI_IDE.md`, then `skill:comfyui-ide` |
 | Commits and commit messages | `.gigacode/rules/Git.md`; never commit without a direct user instruction |
 | `AGENTS.md`, `.gigacode/**`, `.agents/**` | This file and LMBridge documentation-maintenance rules |
 
 When a task explicitly requires a full audit, broader reading is allowed. Otherwise use
-targeted sections instead of loading the entire ruleset or every node file at once.
+targeted skill sections instead of loading the entire ruleset or every node file at once.
 
 ## Skills
 
-`skill:lmstudio-api` is the on-demand native LM Studio API reference. Invoke it through
-the Skill tool when it is present in the available-skills catalog. Its Kimi loader lives
-at `.agents/skills/lmstudio-api/SKILL.md` and points to the canonical body at
-`.gigacode/skills/lmstudio-api/SKILL.md`.
+Project skills are `lmstudio-bridge`, `lmstudio-api`, `comfyui-backend`, `comfyui-data`,
+`comfyui-js`, `comfyui-widgets` and `comfyui-ide`. Invoke the relevant ones through the
+Skill tool when present in the available-skills catalog.
 
-If the Skill tool or catalog entry is unavailable, read the canonical `SKILL.md` directly
-before doing LM Studio API work. Do not claim that a skill was invoked when it was only
-read manually, and do not invoke names absent from the current catalog.
+Each Kimi loader lives at `.agents/skills/<name>/SKILL.md` and points to the canonical body
+at `.gigacode/skills/<name>/SKILL.md`. If the Skill tool or catalog entry is unavailable,
+read the canonical body directly before doing work in that domain. Do not claim that a
+skill was invoked when it was only read manually, and do not invoke names absent from the
+current catalog.
 
 ## Engineering rules
 
 - Preserve the layered architecture and typed config contracts documented in
   `LMBridge_Notes.md`.
 - Keep reads targeted and changes scoped. Match the existing V3 ComfyUI idioms.
-- Do not treat the known gaps listed in LMBridge_Notes §10 as intended behavior.
+- Do not treat the known gaps documented in `skill:lmstudio-bridge` as intended behavior.
 - Run the available relevant checks after changes. Do not claim a live ComfyUI or LM
   Studio verification unless the real scenario was executed.
 - Do not create tests or other scaffolding in a project without an established test

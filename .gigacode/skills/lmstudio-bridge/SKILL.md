@@ -1,0 +1,201 @@
+---
+name: lmstudio-bridge
+description: "LM Studio Bridge node contracts and implementation rules: eight nodes, typed configs, caching, model lifecycle, chat state, images, errors, security, logging, frontend integration and known gaps."
+type: prompt
+whenToUse: When changing LM Studio Bridge behavior, core/**, nodes/**, typed configs, model lifecycle, chat state, image processing, security or frontend integration.
+---
+
+# lmstudio-bridge — LM Studio Bridge project rules
+
+This document describes the current ComfyUI extension. Native LM Studio endpoint and
+protocol details live in `rule:LMSTUDIO-API` and `skill:lmstudio-api`; load the skill
+before changing transport, payloads, SSE, model loading or stateful chat. Update this
+file whenever node schemas or runtime behavior change.
+
+## 1. Architecture and node inventory
+
+The extension uses the ComfyUI V3 API (`comfy_api.latest`) and registers eight nodes:
+
+- `LMStudioBridgeNode` — non-streaming chat, optional vision input and response output.
+- `LMStudioInferenceConfigNode` / `LMStudioLoadConfigNode` — typed config producers.
+- `LMStudioSplitInferenceConfigNode` / `LMStudioSplitLoadConfigNode` — config readers.
+- `LMStudioLoadModelNode` — explicit model loading with config passthrough.
+- `LMStudioUnloadModels` — instance unloading with optional data passthrough.
+- `LMStudioModelSelectorNode` — JavaScript-backed model selection.
+
+`core/types.py` defines `LMS_LOAD_CONFIG`, `LMS_INFERENCE_CONFIG` and `LMS_RESPONSE`.
+Configs are dataclasses internally and dictionaries on the wire. Optional numeric UI
+values use sentinels (`-1`, `-1.0`, or `0` for load context length), converted to `None`
+before constructing configs. `None` means "not sent", not a literal API value.
+
+Layer responsibilities:
+
+- `core/client.py`: HTTP sessions, GET model-list caching, loaded-status caching,
+  chat requests (including currently dormant SSE helpers) and POST model load.
+- `core/models.py`: model selection, capability lookup, load orchestration, load
+  confirmation and last-loaded-model persistence.
+- `core/validation.py`: shared host, port, timeout and model-key validation.
+- `core/image.py`: tensor conversion and PNG optimization.
+- `core/api.py`: PromptServer endpoint used by the JavaScript model selector.
+- `nodes/`: schemas, orchestration and user-facing outputs; avoid adding transport code.
+
+The Bridge's `load_config` input is currently a passthrough; explicit load parameters
+are applied by the Load Model node, not by Bridge's `_ensure_model_loaded` helper.
+The Bridge's active chat path uses `send_chat_request`, not
+`send_chat_request_streamed`. Comments and progress documentation must not imply that
+SSE is active until a node actually calls the streaming path.
+
+## 2. Request optimization and caching
+
+- Minimize `GET /api/v1/models` calls. Fetch once during model resolution and pass the
+  resulting `models_list` to capability and load checks where possible.
+- `fetch_models_list` uses a thread-local raw-response cache keyed by host, port and
+  API token, with a 60-second TTL. `bypass_cache=True` is for calls that require fresh
+  data or run outside the execution thread's cache context.
+- `_model_loaded_cache` is module-level and keyed by host, port and model key. It is
+  the shared loaded-status cache; do not add another independent loaded-status cache.
+- `_last_loaded_model` in `core/models.py` is business state used to recover from JIT
+  auto-unload, not an HTTP response cache.
+- Call `invalidate_cache(host, port, api_token)` after load/unload operations and before
+  deliberate fresh reads. Invalidation clears the current thread's list cache and the
+  module-level loaded-status entries for that host/port.
+- No `fingerprint_inputs` implementation is required by the current design. Do not
+  revive the obsolete README claim that Bridge defines one.
+
+## 3. Model resolution and loading
+
+When no explicit model key is supplied, `get_effective_model` uses this order:
+
+1. Retry the model list up to three times with one-second delays and select a loaded
+   LLM. If several are loaded, use the first and log a warning in debug mode.
+2. If none is loaded, prefer the last successfully loaded model for that host/port when
+   it still exists in the catalog.
+3. Otherwise select the first catalog LLM and rely on explicit loading or JIT behavior.
+4. Fail clearly if the server is unreachable or no LLM is available.
+
+Only LLMs participate in chat auto-detection; embedding and decision models do not.
+
+`ensure_model_loaded` checks the supplied list and shared loaded-status cache before
+loading. It must not unload unrelated models. `preload_model_with_progress` sends POST
+`/api/v1/models/load`, invalidates caches and confirms via model-list polling. A load
+request can succeed before the confirmation loop observes the instance; the fallback
+status must communicate that distinction.
+
+Chat requests retry HTTP 400 up to two times with one-second delays because a model can
+still be initializing. Other HTTP errors are not blindly retried. Preload failure is
+non-fatal in Bridge: the chat request may still succeed through an existing instance or
+JIT loading.
+
+Model load rules, duplicate-instance risk and actual loaded context configuration are
+specified in `skill:lmstudio-api` §3.2–§3.3.
+
+## 4. Chat state and payload construction
+
+- Normalize optional strings before use. `None`/`False` API tokens become `""`; empty
+  system prompts fall back to `You are a helpful AI assistant.`.
+- `previous_response` is an `LMS_RESPONSE` dictionary, not a response-id string. Bridge
+  reads its `response_id` and sends `previous_response_id` only for a string beginning
+  with `resp_`.
+- The user-facing `store` boolean controls payload `store` directly; its default is
+  `False`. It is no longer inferred from a special `start_chat` string.
+- The full native response is emitted as `LMS_RESPONSE`, allowing a downstream Bridge
+  to continue a stored chat. Error and bypass responses use the same dictionary shape
+  with empty/response-safe fields.
+- Sampling fields are added only when not `None`. Reasoning is resolved from both the
+  inference config and model capabilities; unsupported values must not be sent.
+- Native input text uses `type: "text"`; response message items use `type: "message"`.
+  `response.output` is the non-streaming response location.
+
+## 5. Image processing
+
+Before sending an image:
+
+1. Convert torch input to numpy. Preserve uint8 data; otherwise clip float data to
+   `[0,1]`, multiply by 255 and cast to uint8.
+2. Build RGB or RGBA from the channel count.
+3. Resize the longest side to `max_image_dimension` when needed, preserving aspect
+   ratio and using LANCZOS (with older-Pillow fallback).
+4. Convert RGBA to RGB when the alpha channel is fully opaque.
+5. Encode PNG with `optimize=True` and `compress_level=6`, then base64-encode and use
+   an `image/png` data URL.
+
+The default maximum dimension is 2048 pixels, with a node-configurable range of
+256–4096. Process every image in a batch. If images are present and capabilities are
+available, reject models whose `vision` capability is false with a clear error. Image
+encoding failure returns an error output rather than sending a partial payload.
+
+## 6. Error handling and outputs
+
+- Convert connection, timeout, HTTP and parsing failures into concise English messages.
+  Preserve useful server context without exposing bearer tokens.
+- Critical Bridge errors return the error in `message`, an empty `reasoning`, an
+  error-shaped `LMS_RESPONSE`, and `ui.PreviewText`. Images and available load config
+  are passed through where possible.
+- Capability-query failure is non-critical: log it and continue with `{}`. Do not block
+  text generation solely because capabilities could not be read.
+- Avoid sentinel prose such as `No message generated.` being mistaken for model output
+  in future changes; if response diagnostics need improvement, treat that as a behavior
+  change and update this document.
+- Bypass mode performs no network request. It passes images, load config, prompt and
+  previous response id into the defined bypass output shape. Its inference-config output
+  is currently `None`.
+
+## 7. Validation and security
+
+- Allowed hosts: `localhost`, `127.0.0.1`, `::1`, and private IPv4 ranges `10/8`,
+  `192.168/16`, `172.16/12`. Reject other node hosts.
+- Port range: 1–65535. Shared timeout validation: 10–3600 seconds; individual schemas
+  may expose a narrower range.
+- Model keys may contain letters, digits, `_`, `-`, `.`, `@` and `/`. The older rule
+  that forbade `@` and `/` is obsolete.
+- Send `Authorization: Bearer <token>` on every LM Studio request when a token exists.
+- No `eval`, `exec` or shell execution for API data. Parse JSON with safe libraries.
+- The PromptServer model-fetch endpoint currently has its own basic host check rather
+  than `is_valid_host`; this is a known policy inconsistency, not an example to copy.
+
+## 8. Logging, progress and frontend
+
+- Debug logs and all user-facing strings are English. Use the existing `[LM Studio …]`
+  prefixes and truncate long prompt/image payloads with `...[TRUNCATED]...`.
+- Never print API tokens or full base64 image bodies.
+- Report progress through `ComfyAPISync`; throttle Bridge updates by progress delta or
+  status change. Do not claim SSE-driven progress on the active non-streaming path.
+- JavaScript uses `addDOMWidget` and the reusable `LMDropdown`. Keep Python `model_key`
+  as the serialized source of truth and synchronize the custom widget back to it.
+- `web/model_selector.js` calls `/api/lmstudio/fetch_models`; backend formatting belongs
+  in `core/api.py`, while node-side model information belongs in `model_selector.py`.
+  Shared formatting helpers should be deduplicated rather than copied again.
+
+## 9. Documentation and maintenance
+
+- `.gigacode/rules/` and `.gigacode/skills/` are versioned with the repository. Use Git
+  history for previous versions and commit rule updates together with the behavior they
+  describe; local IDE state under `.gigaide/` remains untracked.
+- Public classes and functions need purposeful docstrings; comments explain non-obvious
+  rationale and constraints, not line-by-line mechanics. Keep comments in English.
+- A node schema, payload, lifecycle or API behavior change updates this file and, when
+  relevant, `rule:LMSTUDIO-API` / `skill:lmstudio-api` in the same change.
+- The README must describe the current config-node workflow and typed response output,
+  not the retired single-node inputs.
+- Newly verified LM Studio behavior must record the verification date, model/server
+  context and whether it was checked in this repository. Do not relabel adapted source
+  project checks as local test results.
+
+## 10. Known implementation gaps recorded during the 2026-12-05 rules cleanup
+
+These are documentation findings, not fixes made by this cleanup:
+
+- `min_p` is collected by `LMSInferenceConfig` but is not added to Bridge's chat payload
+  and is absent from the split-inference outputs.
+- Dormant SSE code reads `chat.end` as top-level final data; the updated API contract
+  places the aggregate under `chat.end.result`. It also permits success without a
+  terminal `chat.end`, which the updated rules forbid.
+- The inference-config UI allows temperature up to 2.0, while the native API reference
+  and live checks enforce 0–1.
+- The README still documents retired inputs (`temperature`, `reasoning`,
+  `previous_response_id` string) and obsolete auto-`store` behavior.
+- `pyproject.toml` declares `comfy_api` as an install dependency although it is supplied
+  by ComfyUI, and its dependency list differs from `requirements.txt`.
+
+Do not describe these gaps as fixed until the corresponding code or documentation has
+actually changed and been checked.
