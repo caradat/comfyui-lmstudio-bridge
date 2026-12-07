@@ -204,8 +204,6 @@ Fixed and covered by targeted mocked runtime checks against the Desktop ComfyUI 
 
 Still open:
 
-- The README must be brought in line with the current config-node workflow and typed
-  response output.
 - Model-formatting helpers remain duplicated between `core/api.py` and
   `nodes/model_selector.py`.
 - Full interactive ComfyUI and LM Studio workflow verification is a separate final check;
