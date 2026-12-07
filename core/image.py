@@ -5,11 +5,11 @@ and base64 PNG encoding. No dependency on ComfyUI io/ui modules.
 """
 
 import base64
+import io as system_io
+
 import numpy as np
 import torch
 from PIL import Image
-
-import io as system_io
 
 
 def resize_image_if_needed(pil_image: Image.Image, max_dimension: int) -> Image.Image:

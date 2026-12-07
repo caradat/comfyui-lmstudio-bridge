@@ -17,7 +17,7 @@ if (!document.getElementById("lm-model-selector-css")) {
     const link = document.createElement("link");
     link.id = "lm-model-selector-css";
     link.rel = "stylesheet";
-    link.href = "/extensions/comfyui-lmstudio-bridge/web/model_selector.css";
+    link.href = new URL("./model_selector.css", import.meta.url).href;
     document.head.appendChild(link);
 }
 
@@ -26,7 +26,7 @@ if (!document.getElementById("lm-dropdown-css")) {
     const link = document.createElement("link");
     link.id = "lm-dropdown-css";
     link.rel = "stylesheet";
-    link.href = "/extensions/comfyui-lmstudio-bridge/web/widgets/lm-dropdown.css";
+    link.href = new URL("./widgets/lm-dropdown.css", import.meta.url).href;
     document.head.appendChild(link);
 }
 
@@ -130,6 +130,7 @@ function initModelSelectorWidget(node) {
             minHeight: 120,
             getValue: () => widget._value || "",
             setValue: (v) => { widget._value = v; },
+            onRemove: () => dropdown.destroy(),
         }
     );
     widget._value = "";

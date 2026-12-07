@@ -686,10 +686,10 @@ class MyNode(io.ComfyNode):
 
 ## 📦 Dependency Management & Package Metadata
 
-Always declare dependencies in both `pyproject.toml` and `requirements.txt`:
-
-- `pyproject.toml` — include `dependencies` list
-- `requirements.txt` — list each package on a separate line
+Declare runtime dependencies in `requirements.txt` and expose them through
+`pyproject.toml` using `dynamic = ["dependencies"]` plus `[tool.setuptools.dynamic]`.
+Do not maintain two independent lists. `comfy_api` and torch are supplied by the ComfyUI
+runtime rather than installed as standalone node dependencies.
 
 > **Important:** For ComfyUI Portable on Windows, the Python executable is located at `ComfyUI_windows_portable/python_embeded/python.exe`. Users must install dependencies into that environment. Provide clear instructions in your README.
 

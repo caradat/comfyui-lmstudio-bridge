@@ -100,9 +100,10 @@ class LMDropdown {
         input.addEventListener("click", (e) => { e.stopPropagation(); toggle(); });
         arrow.addEventListener("click", (e) => { e.stopPropagation(); toggle(); });
         list.addEventListener("click", (e) => { e.stopPropagation(); });
-        document.addEventListener("click", (e) => {
+        this._onDocumentClick = (e) => {
             if (!wrapper.contains(e.target)) this.close();
-        });
+        };
+        document.addEventListener("click", this._onDocumentClick);
 
         return wrapper;
     }
@@ -191,6 +192,17 @@ class LMDropdown {
         this._isOpen = false;
         this._list.style.display = "none";
         this._arrow.classList.remove("open");
+    }
+
+    /**
+     * Release global listeners owned by the dropdown.
+     */
+    destroy() {
+        if (this._onDocumentClick) {
+            document.removeEventListener("click", this._onDocumentClick);
+            this._onDocumentClick = null;
+        }
+        this.close();
     }
 
     /**

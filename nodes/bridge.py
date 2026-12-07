@@ -2,22 +2,28 @@
 
 import copy
 import time
+
 import torch
 from comfy_api.latest import io, ui
 from comfy_api.v0_0_2 import ComfyAPISync
 
+from ..core.client import fetch_models_list, send_chat_request
 from ..core.config import DEFAULT_HOST, DEFAULT_PORT
-from ..core.client import send_chat_request, fetch_models_list
-from ..core.validation import is_valid_host, validate_common_inputs
+from ..core.image import process_image
 from ..core.models import (
     ensure_model_loaded,
     get_effective_model,
     get_model_capabilities,
     get_model_metadata,
 )
-from ..core.image import process_image
-from ..core.types import LMSInferenceConfig, LMS_INFERENCE_CONFIG, LMSLoadConfig, LMS_LOAD_CONFIG, LMS_RESPONSE
-
+from ..core.types import (
+    LMS_INFERENCE_CONFIG,
+    LMS_LOAD_CONFIG,
+    LMS_RESPONSE,
+    LMSInferenceConfig,
+    LMSLoadConfig,
+)
+from ..core.validation import validate_common_inputs
 
 # Global progress reporter for ComfyUI UI
 _api_sync = ComfyAPISync()
@@ -409,7 +415,7 @@ class LMStudioBridgeNode(io.ComfyNode):
             return {}
         if debug and capabilities:
             print(
-                "[LM Studio Bridge] DEBUG: === Model capabilities for '{effective_model}' ==="
+                f"[LM Studio Bridge] DEBUG: === Model capabilities for '{effective_model}' ==="
             )
             for cap_key, cap_val in capabilities.items():
                 print(f"  {cap_key}: {cap_val!r}")
@@ -496,15 +502,14 @@ class LMStudioBridgeNode(io.ComfyNode):
             elif "allowed_options" in reasoning_info:
                 rtype = "allowed_options"
             else:
-                # Unknown dict, fall back to toggle (safe)
                 if debug:
                     print(
                         "[LM Studio Bridge] Unknown reasoning capability format, "
-                        "falling back to toggle behavior."
+                        "omitting the reasoning parameter."
                     )
-                rtype = "toggle"
+                rtype = "unknown"
         else:
-            rtype = "toggle"
+            rtype = "unknown"
 
         if debug:
             print(
@@ -528,7 +533,23 @@ class LMStudioBridgeNode(io.ComfyNode):
                 allowed = _get_allowed_values(reasoning_info)
                 if allowed and "off" in allowed:
                     return "off"
-            # For effort, list, and other non-toggle formats, omit parameter
+            if rtype == "effort":
+                if debug:
+                    print(
+                        "[LM Studio Bridge] Reasoning 'off' is unavailable for this "
+                        "effort model; using the lowest effort 'low'."
+                    )
+                return "low"
+            if rtype in ("list", "list_with_values", "allowed_options"):
+                allowed = _get_allowed_values(reasoning_info)
+                if "low" in allowed:
+                    if debug:
+                        print(
+                            "[LM Studio Bridge] Reasoning 'off' is unavailable; "
+                            "using the lowest supported effort 'low'."
+                        )
+                    return "low"
+            # Other formats cannot be disabled safely; omitting selects the model default.
             if debug:
                 print(
                     "[LM Studio Bridge] Reasoning disabled, but model does not support 'off'. "
@@ -543,9 +564,8 @@ class LMStudioBridgeNode(io.ComfyNode):
         if rtype == "effort":
             level = cfg.reasoning_level  # None when "Default"
             if level is None:
-                # For effort-type models, the `reasoning` parameter IS the level.
-                # Omitting it would disable reasoning entirely, contradicting
-                # reasoning_enabled=True. Fallback to "low" is intentional.
+                # Omission selects the model default, which may consume a much
+                # larger reasoning budget. Explicit activation starts at "low".
                 return "low"
             if level not in ("on", "off"):
                 return level
@@ -588,12 +608,13 @@ class LMStudioBridgeNode(io.ComfyNode):
                 )
             return fallback
 
-        # --- Unknown type — safe toggle fallback ---
+        # Unknown formats must not receive invented toggle values.
         if debug:
             print(
-                f"[LM Studio Bridge] Unknown reasoning type '{rtype}', falling back to toggle."
+                f"[LM Studio Bridge] Unknown reasoning type '{rtype}', "
+                "omitting the reasoning parameter."
             )
-        return "on" if cfg.reasoning_enabled else "off"
+        return None
 
     @classmethod
     def _build_payload(
@@ -635,6 +656,8 @@ class LMStudioBridgeNode(io.ComfyNode):
                 payload["top_p"] = cfg.top_p
             if cfg.top_k is not None:
                 payload["top_k"] = cfg.top_k
+            if cfg.min_p is not None:
+                payload["min_p"] = cfg.min_p
             if cfg.repeat_penalty is not None:
                 payload["repeat_penalty"] = cfg.repeat_penalty
             if cfg.max_output_tokens is not None:
@@ -655,6 +678,7 @@ class LMStudioBridgeNode(io.ComfyNode):
                         cfg.temperature,
                         cfg.top_p,
                         cfg.top_k,
+                        cfg.min_p,
                         cfg.repeat_penalty,
                         cfg.max_output_tokens,
                     ]
@@ -976,9 +1000,8 @@ class LMStudioBridgeNode(io.ComfyNode):
         )
 
         # Phase 8: Ensure model is loaded with progress reporting
-        # Progress during preload is capped at 0.5 so SSE events can clamp
-        # against it (max(0.1, 0.5) = 0.5) and smoothly continue to 1.0
-        # without overshooting.
+        # Progress during preload is capped at 0.5 so the final response
+        # phase remains visually distinct from model preparation.
         _progress_callback(0.1, "Starting...")
         load_error = cls._ensure_model_loaded(
             effective_model,
@@ -996,8 +1019,8 @@ class LMStudioBridgeNode(io.ComfyNode):
         # Heartbeat during the 0.5s delay after model load to keep the
         # progress bar visually alive (LM Studio needs ~0.5s to finalise
         # model state after ensure_model_loaded completes).
-        # Clamp to 0.5 max so SSE events can clamp against this value
-        # and smoothly continue from 0.5 to 1.0.
+        # Keep the post-load heartbeat below the response phase's range.
+        # This also avoids reporting completion before the chat request starts.
         heartbeat_interval = 0.1
         heartbeat_count = 0
         while heartbeat_count < 5:
@@ -1023,7 +1046,7 @@ class LMStudioBridgeNode(io.ComfyNode):
                 )
             else:
                 print(
-                    f"[LM Studio Bridge] Model loaded (metadata not available)"
+                    "[LM Studio Bridge] Model loaded (metadata not available)"
                 )
 
         # Phase 10: Debug log of the request payload

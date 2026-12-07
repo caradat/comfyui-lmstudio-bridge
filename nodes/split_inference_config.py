@@ -2,7 +2,7 @@
 
 from comfy_api.latest import io
 
-from ..core.types import LMSInferenceConfig, LMS_INFERENCE_CONFIG
+from ..core.types import LMS_INFERENCE_CONFIG, LMSInferenceConfig
 
 
 class LMStudioSplitInferenceConfigNode(io.ComfyNode):
@@ -70,6 +70,11 @@ class LMStudioSplitInferenceConfigNode(io.ComfyNode):
                     display_name="Reasoning Level",
                     tooltip="Reasoning level string (None = use LM Studio default)",
                 ),
+                io.Float.Output(
+                    id="min_p",
+                    display_name="Min P",
+                    tooltip="Min-p value (None = use LM Studio default)",
+                ),
             ],
         )
 
@@ -79,6 +84,7 @@ class LMStudioSplitInferenceConfigNode(io.ComfyNode):
         if inference_config is None:
             return io.NodeOutput(
                 "",
+                None,
                 None,
                 None,
                 None,
@@ -102,6 +108,7 @@ class LMStudioSplitInferenceConfigNode(io.ComfyNode):
                 None,
                 None,
                 None,
+                None,
             )
 
         return io.NodeOutput(
@@ -113,4 +120,5 @@ class LMStudioSplitInferenceConfigNode(io.ComfyNode):
             cfg.max_output_tokens,
             cfg.reasoning_enabled,
             cfg.reasoning_level,
+            cfg.min_p,
         )

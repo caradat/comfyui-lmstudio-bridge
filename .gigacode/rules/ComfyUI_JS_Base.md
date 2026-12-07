@@ -11,8 +11,9 @@ registration, lifecycle, menus, communication, CSS loading or cleanup.
 - Export `WEB_DIRECTORY = "./web"` from the Python package. JavaScript files are served
   from that directory; the directory name itself is not included in `/extensions/...`
   resource URLs.
-- Load CSS explicitly. With the current folder name, CSS paths begin with
-  `/extensions/comfyui-lmstudio-bridge/`, not `/extensions/comfyui-lmstudio-bridge/web/`.
+- Load CSS explicitly with `new URL("./file.css", import.meta.url).href` (or an equivalent
+  correct module-relative URL). Served resource URLs do not include the `WEB_DIRECTORY`
+  name; hardcoded `/extensions/comfyui-lmstudio-bridge/web/...` paths are invalid.
 - Use official extension hooks and modern APIs. Do not add deprecated prototype
   monkey-patching for menus or core application methods.
 - Keep extension names unique and avoid global namespace pollution.

@@ -2,7 +2,7 @@
 
 from comfy_api.latest import io
 
-from ..core.types import LMSLoadConfig, LMS_LOAD_CONFIG
+from ..core.types import LMS_LOAD_CONFIG, LMSLoadConfig
 
 
 class LMStudioSplitLoadConfigNode(io.ComfyNode):

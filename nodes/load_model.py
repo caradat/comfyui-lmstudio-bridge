@@ -10,16 +10,19 @@ errors caused by JIT loading delays.
 from comfy_api.latest import io, ui
 from comfy_api.v0_0_2 import ComfyAPISync
 
+from ..core.client import fetch_models_list
+from ..core.models import (
+    ensure_model_loaded,
+    get_effective_model,
+    get_model_metadata,
+)
 from ..core.types import (
-    LMSLoadConfig,
-    LMSInferenceConfig,
-    LMS_LOAD_CONFIG,
     LMS_INFERENCE_CONFIG,
+    LMS_LOAD_CONFIG,
+    LMSInferenceConfig,
+    LMSLoadConfig,
     _filter_http_payload,
 )
-from ..core.models import ensure_model_loaded, get_model_metadata
-from ..core.client import fetch_models_list
-
 
 # Global progress reporter for ComfyUI UI
 _api_sync = ComfyAPISync()
@@ -204,6 +207,18 @@ class LMStudioLoadModelNode(io.ComfyNode):
         )
 
     @classmethod
+    def _error_output(cls, load_cfg, inf_cfg, error_message):
+        load_output = load_cfg.to_dict() if load_cfg else None
+        inf_output = inf_cfg.to_dict() if inf_cfg else None
+        return io.NodeOutput(
+            load_output,
+            inf_output,
+            "",
+            error_message,
+            ui=ui.PreviewText(error_message, cls=cls),
+        )
+
+    @classmethod
     def execute(
         cls,
         load_config=None,
@@ -253,35 +268,11 @@ class LMStudioLoadModelNode(io.ComfyNode):
         models_list = None
 
         if not effective_model:
-            # Auto-detect: fetch models list once
-            models_list, error = fetch_models_list(host, port, api_token, debug)
+            effective_model, error, models_list = get_effective_model(
+                host, port, "", api_token, debug
+            )
             if error:
-                inf_output = inf_cfg.to_dict() if inf_cfg else None
-                return io.NodeOutput(
-                    inf_output,
-                    "",
-                    error,
-                    ui=ui.PreviewText(error, cls=cls),
-                )
-
-            # Find first LLM from catalog
-            for model in models_list:
-                if isinstance(model, dict) and model.get("type") == "llm":
-                    effective_model = model.get("key", "")
-                    break
-
-            if not effective_model:
-                error_msg = (
-                    "Error: No LLM models found in LM Studio. "
-                    "Load a model in LM Studio and try again."
-                )
-                inf_output = inf_cfg.to_dict() if inf_cfg else None
-                return io.NodeOutput(
-                    inf_output,
-                    "",
-                    error_msg,
-                    ui=ui.PreviewText(error_msg, cls=cls),
-                )
+                return cls._error_output(load_cfg, inf_cfg, error)
 
             if debug:
                 print(
@@ -291,27 +282,19 @@ class LMStudioLoadModelNode(io.ComfyNode):
             # Validate model exists in catalog
             models_list, error = fetch_models_list(host, port, api_token, debug)
             if error:
-                inf_output = inf_cfg.to_dict() if inf_cfg else None
-                return io.NodeOutput(
-                    inf_output,
-                    "",
-                    error,
-                    ui=ui.PreviewText(error, cls=cls),
-                )
+                return cls._error_output(load_cfg, inf_cfg, error)
 
-            valid_keys = [m.get("key") for m in models_list if isinstance(m, dict)]
+            valid_keys = [
+                m.get("key")
+                for m in models_list
+                if isinstance(m, dict) and m.get("key")
+            ]
             if effective_model not in valid_keys:
                 error_msg = (
                     f"Error: Model key '{effective_model}' not found in LM Studio. "
                     f"Available models: {', '.join(valid_keys)}"
                 )
-                inf_output = inf_cfg.to_dict() if inf_cfg else None
-                return io.NodeOutput(
-                    inf_output,
-                    "",
-                    error_msg,
-                    ui=ui.PreviewText(error_msg, cls=cls),
-                )
+                return cls._error_output(load_cfg, inf_cfg, error_msg)
 
             if debug:
                 print(

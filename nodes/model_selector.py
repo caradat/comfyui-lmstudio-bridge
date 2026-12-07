@@ -10,7 +10,6 @@ from comfy_api.latest import io, ui
 
 from ..core.client import fetch_models_list
 
-
 # ============================================================================
 # Helper functions for model formatting
 # ============================================================================
@@ -96,7 +95,7 @@ def _format_model_info(model: dict) -> str:
     Returns:
         Multi-line string with model information.
     """
-    capabilities = model.get("capabilities")
+    capabilities = model.get("capabilities") or {}
 
     return (
         f"Type:               {model.get('type', 'N/A')}\n"

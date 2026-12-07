@@ -12,6 +12,7 @@ MODELS_UNLOAD_ENDPOINT = "/api/v1/models/unload"
 
 # Cache settings
 CACHE_TTL_SECONDS = 60
+CONNECT_TIMEOUT_SECONDS = 5
 
 # Image processing defaults
 DEFAULT_MAX_IMAGE_DIMENSION = 2048

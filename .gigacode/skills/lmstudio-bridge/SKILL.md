@@ -150,8 +150,8 @@ encoding failure returns an error output rather than sending a partial payload.
   that forbade `@` and `/` is obsolete.
 - Send `Authorization: Bearer <token>` on every LM Studio request when a token exists.
 - No `eval`, `exec` or shell execution for API data. Parse JSON with safe libraries.
-- The PromptServer model-fetch endpoint currently has its own basic host check rather
-  than `is_valid_host`; this is a known policy inconsistency, not an example to copy.
+- The PromptServer model-fetch endpoint applies the same `is_valid_host` policy as the
+  execution nodes and returns HTTP 400 for malformed ports and disallowed hosts.
 
 ## 8. Logging, progress and frontend
 
@@ -181,21 +181,32 @@ encoding failure returns an error output rather than sending a partial payload.
   context and whether it was checked in this repository. Do not relabel adapted source
   project checks as local test results.
 
-## 10. Known implementation gaps recorded during the 2026-12-05 rules cleanup
+## 10. Cleanup status
 
-These are documentation findings, not fixes made by this cleanup:
+Fixed and covered by targeted mocked runtime checks against the Desktop ComfyUI API:
 
-- `min_p` is collected by `LMSInferenceConfig` but is not added to Bridge's chat payload
-  and is absent from the split-inference outputs.
-- Dormant SSE code reads `chat.end` as top-level final data; the updated API contract
-  places the aggregate under `chat.end.result`. It also permits success without a
-  terminal `chat.end`, which the updated rules forbid.
-- The inference-config UI allows temperature up to 2.0, while the native API reference
-  and live checks enforce 0–1.
-- The README still documents retired inputs (`temperature`, `reasoning`,
-  `previous_response_id` string) and obsolete auto-`store` behavior.
-- `pyproject.toml` declares `comfy_api` as an install dependency although it is supplied
-  by ComfyUI, and its dependency list differs from `requirements.txt`.
+- Model-list polling and auto-detection retries now request fresh server state instead of
+  reusing the 60-second cache; network errors are not cached as a definite unloaded state.
+- Load Model error paths return all four declared outputs, and auto-detection uses the
+  same fallback hierarchy as Bridge.
+- `min_p` is sent by Bridge and exposed as an appended split-inference output. Native
+  temperature input is limited to 0–1.
+- Dormant SSE parsing reads `chat.end.result`, requires terminal `chat.end`, handles an
+  absent progress callback and continues through mid-stream error events.
+- API tokens are not printed in cache-hit debug logs, and the model-fetch endpoint uses
+  the shared host allowlist.
+- Model formatting tolerates `capabilities: null`; CSS uses module-relative URLs and the
+  dropdown releases its document listener through the DOM widget's `onRemove` hook.
+- Chat/load/unload requests use a bounded connect timeout, and unload confirmation no
+  longer ignores model-list fetch errors.
+- `pyproject.toml` reads runtime dependencies from `requirements.txt` and no longer
+  requests `comfy_api` from PyPI.
 
-Do not describe these gaps as fixed until the corresponding code or documentation has
-actually changed and been checked.
+Still open:
+
+- The README must be brought in line with the current config-node workflow and typed
+  response output.
+- Model-formatting helpers remain duplicated between `core/api.py` and
+  `nodes/model_selector.py`.
+- Full interactive ComfyUI and LM Studio workflow verification is a separate final check;
+  static and mocked checks must not be described as an end-to-end user workflow.

@@ -2,7 +2,7 @@
 
 from comfy_api.latest import io
 
-from ..core.types import LMSInferenceConfig, LMS_INFERENCE_CONFIG
+from ..core.types import LMS_INFERENCE_CONFIG, LMSInferenceConfig
 
 
 class LMStudioInferenceConfigNode(io.ComfyNode):
@@ -37,7 +37,7 @@ class LMStudioInferenceConfigNode(io.ComfyNode):
                     id="temperature",
                     default=-1.0,
                     min=-1.0,
-                    max=2.0,
+                    max=1.0,
                     step=0.1,
                     display_name="Temperature",
                     tooltip="Controls randomness in generation [0,1]. -1 = use LM Studio default.",
@@ -93,7 +93,11 @@ class LMStudioInferenceConfigNode(io.ComfyNode):
                     options=["Default", "Enable", "Disable"],
                     default="Default",
                     display_name="Enable Reasoning",
-                    tooltip="Enable reasoning output; level is controlled by Reasoning Level dropdown (low/medium/high/default)",
+                    tooltip=(
+                        "Enable reasoning output; level is controlled by Reasoning Level. "
+                        "Disable sends 'off' when supported, otherwise uses the lowest "
+                        "available effort where possible."
+                    ),
                 ),
                 io.Combo.Input(
                     id="reasoning_level",

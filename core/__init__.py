@@ -1,12 +1,11 @@
 """core package — shared utilities for LM Studio Bridge."""
 
-from . import api
-
+from . import api  # noqa: F401 - importing registers PromptServer routes
 from .types import (
-    LMSLoadConfig,
-    LMSInferenceConfig,
-    LMS_LOAD_CONFIG,
     LMS_INFERENCE_CONFIG,
+    LMS_LOAD_CONFIG,
+    LMSInferenceConfig,
+    LMSLoadConfig,
 )
 
 __all__ = [

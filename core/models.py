@@ -43,19 +43,15 @@ This module does NOT:
 """
 
 import time
-from typing import Any
-import requests
 from collections.abc import Callable
+from typing import Any
 
-from .config import MODELS_LOAD_ENDPOINT
 from .client import (
-    get_session,
     fetch_models_list,
-    is_model_loaded,
     invalidate_cache,
+    is_model_loaded,
     load_model_with_progress,
 )
-
 
 # ============================================================================
 # LM Studio API response formats (GET /api/v1/models)
@@ -163,7 +159,7 @@ def preload_model_with_progress(
     1. load_model_with_progress() returns progress=0.4 → callback(0.4, "Loading...")
     2. Each polling attempt increments progress (capped at 0.5)
     3. On confirmation: callback(0.5, "Model loaded and confirmed")
-       SSE events then clamp to 0.5 and smoothly continue to 1.0
+       The caller's subsequent request phase can continue from 0.5 to 1.0.
 
     Args:
         host: The server host.
@@ -184,14 +180,14 @@ def preload_model_with_progress(
         if debug:
             print(f"[LM Studio Load Model] Starting model load for '{model_key}'...")
 
-    sse_progress, sse_status, sse_success, load_response = load_model_with_progress(
+    load_progress, load_status, load_success, load_response = load_model_with_progress(
         host, port, model_key, api_token, debug, timeout=timeout, **load_params
     )
 
-    # Report initial progress (0.4) — cap at 0.5 so SSE can clamp and
-    # smoothly continue from here to 1.0 without overshooting.
+    # Cap preload progress at 0.5 so the caller can distinguish the
+    # subsequent request phase without overshooting its range.
     if progress_callback:
-        progress_callback(min(sse_progress, 0.5), sse_status)
+        progress_callback(min(load_progress, 0.5), load_status)
 
     # Step 2: Invalidate cache and poll for confirmation
     invalidate_cache(host, port, api_token)
@@ -199,7 +195,9 @@ def preload_model_with_progress(
     poll_attempts = 5
     poll_delay = 1.0
     for poll in range(poll_attempts):
-        models_list, _ = fetch_models_list(host, port, api_token, debug=False)
+        models_list, _ = fetch_models_list(
+            host, port, api_token, debug=False, bypass_cache=True
+        )
         if models_list:
             for model in models_list:
                 if isinstance(model, dict) and model.get("key") == model_key:
@@ -243,8 +241,8 @@ def preload_model_with_progress(
                 )
             time.sleep(poll_delay)
 
-    # Fallback: if SSE was successful, consider it a partial success
-    if sse_success:
+    # Fallback: an accepted load may still be initializing.
+    if load_success:
         if load_response is not None:
             _MODEL_LOAD_CACHE[(host, port, model_key)] = load_response
         if progress_callback:
@@ -252,8 +250,8 @@ def preload_model_with_progress(
         return True, f"Model '{model_key}' load accepted (may still be initialising)."
 
     if progress_callback:
-        progress_callback(0.0, sse_status or "Model loading failed")
-    return False, sse_status or "Model loading failed"
+        progress_callback(0.0, load_status or "Model loading failed")
+    return False, load_status or "Model loading failed"
 
 
 def find_loaded_models(
@@ -348,7 +346,7 @@ def ensure_model_loaded(
     1. Check unified cache in client.py (is_model_loaded) — shared source of truth
        prevents race conditions between client.py and models.py caches.
     2. If pre-fetched models_list is provided, check it directly (no HTTP call).
-    3. If not loaded, send POST /models/load with SSE progress tracking.
+    3. If not loaded, send POST /models/load with polling progress tracking.
     4. Remember the model in _last_loaded_model for JIT auto-unload protection.
     5. Invalidate caches so next check sees fresh state.
 
@@ -469,7 +467,9 @@ def get_effective_model(
                 f"[LM Studio Models] Retry attempt {attempt}/{max_retries - 1} waiting for loaded model..."
             )
 
-        models_list, error = fetch_models_list(host, port, api_token, debug)
+        models_list, error = fetch_models_list(
+            host, port, api_token, debug, bypass_cache=attempt > 0
+        )
         if error:
             return None, error, None
 

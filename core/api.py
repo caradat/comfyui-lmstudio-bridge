@@ -7,7 +7,7 @@ to communicate with the Python backend (e.g., refresh model lists).
 from aiohttp import web
 
 from .client import fetch_models_list, invalidate_cache
-
+from .validation import is_valid_host
 
 # ============================================================================
 # Model formatting helpers (used by API endpoint)
@@ -49,7 +49,7 @@ def _format_model_for_js(model: dict) -> dict:
         "size_human": _format_bytes(model.get("size_bytes", 0)),
         "quantization": quantization_name,
         "params_string": model.get("params_string") or "N/A",
-        "vision": model.get("capabilities", {}).get("vision", False),
+        "vision": (model.get("capabilities") or {}).get("vision", False),
         "reasoning": _reasoning_supported(model.get("capabilities")),
         "loaded_instances": model.get("loaded_instances", []),
         "formatted_option": _format_model_option(model),
@@ -149,7 +149,10 @@ def _register_api():
             return web.json_response({"error": "Invalid JSON body"}, status=400)
 
         host = data.get("host", "localhost")
-        port = int(data.get("port", 1234))
+        try:
+            port = int(data.get("port", 1234))
+        except (TypeError, ValueError):
+            return web.json_response({"error": "Invalid port"}, status=400)
         api_token = data.get("api_token", "") or ""
 
         # Validate port
@@ -158,10 +161,10 @@ def _register_api():
                 {"error": f"Invalid port: {port}"}, status=400
             )
 
-        # Validate host (basic check)
-        if not host or ":" in host:
+        # Apply the same SSRF policy as the execution nodes.
+        if not isinstance(host, str) or not is_valid_host(host):
             return web.json_response(
-                {"error": "Invalid host"}, status=400
+                {"error": "Invalid or disallowed host"}, status=400
             )
 
         # Invalidate cache for fresh data

@@ -12,19 +12,25 @@ about the node's activity when delay_seconds is large.
 """
 
 import time
+
 import requests
 from comfy_api.latest import io, ui
 from comfy_api.v0_0_2 import ComfyAPISync  # For progress reporting
 
-from ..core.config import DEFAULT_HOST, DEFAULT_PORT
-from ..core.client import get_session, fetch_models_list, invalidate_cache
-from ..core.validation import is_valid_host
-from ..core.types import LMSLoadConfig
+from ..core.client import fetch_models_list, get_session, invalidate_cache
+from ..core.config import (
+    CONNECT_TIMEOUT_SECONDS,
+    DEFAULT_HOST,
+    DEFAULT_PORT,
+    MODELS_UNLOAD_ENDPOINT,
+)
 from ..core.models import (
     ensure_model_loaded,
-    get_all_loaded_instance_ids,
     format_loaded_models_list,
+    get_all_loaded_instance_ids,
 )
+from ..core.types import LMSLoadConfig
+from ..core.validation import is_valid_host
 
 # Global instance for progress reporting (thread-safe)
 api_sync = ComfyAPISync()
@@ -249,9 +255,15 @@ class LMStudioUnloadModels(io.ComfyNode):
                         )
                     # Invalidate cache and re-fetch to find the newly loaded model
                     invalidate_cache(host, port, api_token)
-                    models_list_after_load, _ = fetch_models_list(
+                    models_list_after_load, load_list_error = fetch_models_list(
                         host, port, api_token, debug
                     )
+                    if load_list_error:
+                        return io.NodeOutput(
+                            data,
+                            load_list_error,
+                            ui=ui.PreviewText(load_list_error, cls=cls),
+                        )
                     # Find the loaded instance of the target model and keep it
                     for model in models_list_after_load:
                         if (
@@ -294,7 +306,7 @@ class LMStudioUnloadModels(io.ComfyNode):
         # Unload each model instance
         unload_errors = []
         for instance_id in instance_ids_to_unload:
-            url = f"http://{host}:{port}/api/v1/models/unload"
+            url = f"http://{host}:{port}" + MODELS_UNLOAD_ENDPOINT
             payload = {"instance_id": instance_id}
             headers = {"Content-Type": "application/json"}
             if api_token:
@@ -309,7 +321,7 @@ class LMStudioUnloadModels(io.ComfyNode):
                     url,
                     json=payload,
                     headers=headers,
-                    timeout=(timeout_seconds, timeout_seconds),
+                    timeout=(CONNECT_TIMEOUT_SECONDS, timeout_seconds),
                 )
 
                 if debug:
@@ -341,7 +353,13 @@ class LMStudioUnloadModels(io.ComfyNode):
 
         # Invalidate cache before fetching again to confirm unloading
         invalidate_cache(host, port, api_token)
-        models_list_after, _ = fetch_models_list(host, port, api_token, debug)
+        models_list_after, refresh_error = fetch_models_list(host, port, api_token, debug)
+        if refresh_error:
+            return io.NodeOutput(
+                data,
+                refresh_error,
+                ui=ui.PreviewText(refresh_error, cls=cls),
+            )
 
         # Format the final model list
         models_after_str = format_loaded_models_list(models_list_after)

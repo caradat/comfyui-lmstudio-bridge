@@ -1,6 +1,6 @@
 """Custom data types for LM Studio Bridge."""
 
-from dataclasses import dataclass, asdict
+from dataclasses import asdict, dataclass
 
 from comfy_api.latest import io
 

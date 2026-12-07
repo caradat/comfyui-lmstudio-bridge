@@ -42,13 +42,16 @@ This module DOES:
 import json
 import threading
 import time
-import copy
-import requests
 from typing import Any
 
-from .config import MODELS_ENDPOINT, LMSTUDIO_API_CHAT_ENDPOINT
-from .types import _filter_http_payload
+import requests
 
+from .config import (
+    CONNECT_TIMEOUT_SECONDS,
+    LMSTUDIO_API_CHAT_ENDPOINT,
+    MODELS_ENDPOINT,
+)
+from .types import _filter_http_payload
 
 # ============================================================================
 # Thread-local storage for per-thread HTTP sessions and raw response caches
@@ -182,7 +185,6 @@ def is_model_loaded(
             print(
                 f"[LM Studio Client] Error checking model '{model_key}' loaded status: {error}"
             )
-        _model_loaded_cache[cache_key] = (False, current_time)
         return False
 
     # 3. Check loaded_instances for the specific model
@@ -242,7 +244,9 @@ def fetch_models_list(
             and current_time - cache["last_fetch_time"][cache_key] < 60
         ):
             if debug:
-                print(f"[LM Studio Client] Using cached models list for {cache_key}")
+                print(
+                    f"[LM Studio Client] Using cached models list for {host}:{port}"
+                )
             return cache["models"][cache_key], None
 
     # Perform the HTTP request
@@ -400,7 +404,7 @@ def _send_sse_chat(
                 url,
                 json=stream_payload,
                 headers=headers,
-                timeout=(timeout_seconds, timeout_seconds),
+                timeout=(CONNECT_TIMEOUT_SECONDS, timeout_seconds),
                 stream=True,
             )
 
@@ -483,7 +487,7 @@ def _accumulate_sse_stream(
     debug: bool,
     progress_callback,
     start_progress: float,
-) -> tuple[dict | None, dict | None, str, str, int]:
+) -> tuple[dict | None, dict | None, str, str, int, bool]:
     """Parse SSE events and return aggregated state.
 
     Iterates over the SSE response, dispatching each event to
@@ -498,7 +502,7 @@ def _accumulate_sse_stream(
 
     Returns:
         A tuple of (final_data, error_event, accumulated_message,
-        accumulated_reasoning, status_code).
+        accumulated_reasoning, status_code, chat_end_received).
     """
     current_event = ""
     # Shared mutable state passed to _handle_sse_event
@@ -507,18 +511,19 @@ def _accumulate_sse_stream(
         "error_event": None,
         "accumulated_message": "",
         "accumulated_reasoning": "",
+        "chat_end_received": False,
     }
 
     for line in response.iter_lines(decode_unicode=True):
         if not line:
             continue
 
-        if line.startswith("event: "):
-            current_event = line[7:].strip()
+        if line.startswith("event:"):
+            current_event = line[6:].strip()
             continue
 
-        if line.startswith("data: "):
-            data_str = line[6:]
+        if line.startswith("data:"):
+            data_str = line[5:].lstrip()
             event_type = current_event
             current_event = ""
 
@@ -537,7 +542,7 @@ def _accumulate_sse_stream(
 
             # Clamp and report progress (only for events with a named level)
             progress = _extract_sse_progress_from_event(event_type)
-            if progress is not None:
+            if progress is not None and progress_callback is not None:
                 # Clamp against start_progress to prevent backward jumps
                 # after preloading has already advanced the progress bar
                 clamped_progress = max(progress, start_progress)
@@ -553,6 +558,7 @@ def _accumulate_sse_stream(
         state["accumulated_message"],
         state["accumulated_reasoning"],
         response.status_code,
+        state["chat_end_received"],
     )
 
 
@@ -564,7 +570,8 @@ def _handle_sse_event(
     """Process a single SSE event and update the shared state dict.
 
     **State mutations (``state`` is passed by reference):**
-        ``final_data`` (dict) – set on ``chat.end``.
+        ``chat_end_received`` (bool) – set on ``chat.end``.
+        ``final_data`` (dict) – set from ``chat.end.result``.
         ``error_event`` (dict) – set on ``error``.
         ``accumulated_message`` (str) – updated on ``message.delta``.
         ``accumulated_reasoning`` (str) – updated on ``reasoning.delta``.
@@ -576,7 +583,7 @@ def _handle_sse_event(
 
     Returns:
         ``(should_continue, last_status)`` – ``False`` to stop parsing
-        on ``chat.end`` or ``error``.
+        on ``chat.end``. Errors are accumulated until the terminal event or EOF.
     """
     # ---- model_load events ----
     if event_type in ("model_load.start", "model_load.progress", "model_load.end"):
@@ -620,8 +627,11 @@ def _handle_sse_event(
 
     # ---- terminal events ----
     if event_type == "chat.end":
-        if event_data:
-            state["final_data"] = event_data
+        state["chat_end_received"] = True
+        if isinstance(event_data, dict):
+            result = event_data.get("result")
+            if isinstance(result, dict):
+                state["final_data"] = result
         return False, "Complete"
 
     if event_type == "error":
@@ -629,7 +639,7 @@ def _handle_sse_event(
             state["error_event"] = event_data
         else:
             state["error_event"] = {"message": "Unknown error"}
-        return False, "Error"
+        return True, "Error"
 
     # Unknown event type — ignore and continue
     return True, "Processing..."
@@ -643,7 +653,7 @@ def _build_response_from_sse(
     """Parse SSE stream and build the final chat response.
 
     Implements the priority chain:
-    1. ``chat.end`` aggregated ``output`` (canonical)
+    1. ``chat.end.result`` aggregated ``output`` (canonical)
     2. Fallback from accumulated delta content
     3. Error message if an error event occurred
     4. Generic "no response" error
@@ -656,14 +666,28 @@ def _build_response_from_sse(
     Returns:
         A tuple of (data dict or None, error_message or None, status_code int).
     """
-    final_data, error_event, accumulated_message, accumulated_reasoning, status_code = (
-        _accumulate_sse_stream(response, False, progress_callback, start_progress)
-    )
+    (
+        final_data,
+        error_event,
+        accumulated_message,
+        accumulated_reasoning,
+        status_code,
+        chat_end_received,
+    ) = _accumulate_sse_stream(response, False, progress_callback, start_progress)
 
     # Handle errors
     if error_event:
-        error_msg = error_event.get("message", "Unknown error")
-        return None, f"Error during generation: {error_msg}", 0
+        error_msg = error_event.get("message")
+        if not error_msg and isinstance(error_event.get("error"), dict):
+            error_msg = error_event["error"].get("message")
+        return None, f"Error during generation: {error_msg or 'Unknown error'}", 0
+
+    if not chat_end_received:
+        return (
+            None,
+            "Error: LM Studio stream ended before chat.end was received.",
+            status_code,
+        )
 
     # Return the final aggregated response from chat.end
     if final_data:
@@ -737,7 +761,7 @@ def _send_non_streaming_chat(
                 url,
                 json=payload,
                 headers=headers,
-                timeout=(timeout_seconds, timeout_seconds),
+                timeout=(CONNECT_TIMEOUT_SECONDS, timeout_seconds),
             )
 
             if debug:
@@ -829,7 +853,7 @@ def load_model_with_progress(
 
     try:
         response = get_session().post(
-            url, json=payload, headers=headers, timeout=(timeout, timeout)
+            url, json=payload, headers=headers, timeout=(CONNECT_TIMEOUT_SECONDS, timeout)
         )
 
         if response.status_code in (200, 409):
@@ -862,7 +886,7 @@ def load_model_with_progress(
     except requests.exceptions.ConnectionError:
         return 0.0, "Error: Cannot connect to LM Studio server.", False, None
     except requests.exceptions.Timeout:
-        return 0.0, "Error: Model loading timed out after 300 seconds.", False, None
+        return 0.0, f"Error: Model loading timed out after {timeout} seconds.", False, None
     except requests.exceptions.RequestException as e:
         return 0.0, f"Error during model loading: {str(e)}", False, None
     except Exception as e:

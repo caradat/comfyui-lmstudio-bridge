@@ -4,13 +4,13 @@ from comfy_api.latest import ComfyExtension, io
 
 # Explicit imports — one per node file
 from .bridge import LMStudioBridgeNode
-from .unload_models import LMStudioUnloadModels
 from .inference_config import LMStudioInferenceConfigNode
 from .load_config import LMStudioLoadConfigNode
 from .load_model import LMStudioLoadModelNode
+from .model_selector import LMStudioModelSelectorNode
 from .split_inference_config import LMStudioSplitInferenceConfigNode
 from .split_load_config import LMStudioSplitLoadConfigNode
-from .model_selector import LMStudioModelSelectorNode
+from .unload_models import LMStudioUnloadModels
 
 __all__ = [
     "LMStudioBridgeNode",
