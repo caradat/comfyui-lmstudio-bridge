@@ -9,81 +9,13 @@ The actual model loading is handled by a separate node (LMStudioLoadModelNode).
 from comfy_api.latest import io, ui
 
 from ..core.client import fetch_models_list
+from ..core.config import resolve_api_token
+from ..core.models import format_bytes, reasoning_supported
+from ..core.validation import validate_common_inputs
 
 # ============================================================================
 # Helper functions for model formatting
 # ============================================================================
-
-
-def _reasoning_supported(capabilities: dict | None) -> bool:
-    """Check if reasoning is supported by this model.
-
-    Handles all LM Studio capability formats:
-    - bool (True/False)
-    - dict with 'type' key (toggle/effort/list)
-    - list of options
-    - absent/None
-
-    Args:
-        capabilities: The capabilities dict from the model.
-
-    Returns:
-        True if reasoning is supported, False otherwise.
-    """
-    if not isinstance(capabilities, dict):
-        return False
-
-    reasoning = capabilities.get("reasoning")
-    if reasoning is None:
-        return False
-
-    # bool value
-    if isinstance(reasoning, bool):
-        return reasoning
-
-    # dict/list/str — presence of the key means support
-    return True
-
-
-def _format_bytes(size_bytes: int) -> str:
-    """Convert bytes to human-readable format (B, KB, MB, GB).
-
-    Args:
-        size_bytes: Size in bytes.
-
-    Returns:
-        Human-readable string (e.g. "15.9 GB").
-    """
-    if size_bytes <= 0:
-        return "0 B"
-    for unit in ["B", "KB", "MB", "GB", "TB"]:
-        if abs(size_bytes) < 1024.0:
-            return f"{size_bytes:.1f} {unit}"
-        size_bytes /= 1024.0
-    return f"{size_bytes:.1f} PB"
-
-
-def _format_model_option(model: dict) -> str:
-    """Format a model dict as display string for dropdown.
-
-    Format: {size_in_tokens} - {key}@{quantization} - {human_readable_size}
-    Example: 31B - gemma-4-31b-it@q3_k_m - 15.9 GB
-
-    Args:
-        model: Raw model dict from LM Studio API.
-
-    Returns:
-        Formatted string for display.
-    """
-    size_in_tokens = model.get("params_string") or "N/A"
-    key = model.get("key", "unknown")
-    quantization = model.get("quantization") or {}
-    quant_name = quantization.get("name", "") if quantization else ""
-    size_bytes = model.get("size_bytes", 0)
-    human_size = _format_bytes(size_bytes)
-
-    quant_str = f"@{quant_name}" if quant_name else ""
-    return f"{size_in_tokens} - {key}{quant_str} - {human_size}"
 
 
 def _format_model_info(model: dict) -> str:
@@ -104,10 +36,10 @@ def _format_model_info(model: dict) -> str:
         f"Display Name:       {model.get('display_name', 'N/A')}\n"
         f"Format:             {model.get('format') or 'N/A'}\n"
         f"Max Context Length: {model.get('max_context_length', 'N/A')}\n"
-        f"Size:               {_format_bytes(model.get('size_bytes', 0))}\n"
+        f"Size:               {format_bytes(model.get('size_bytes', 0))}\n"
         f"Quantization:       {(model.get('quantization') or {}).get('name', 'N/A')}\n"
         f"Vision:             {'Yes' if capabilities.get('vision') else 'No'}\n"
-        f"Reasoning:          {'Yes' if _reasoning_supported(capabilities) else 'No'}\n"
+        f"Reasoning:          {'Yes' if reasoning_supported(capabilities) else 'No'}\n"
         f"Architecture:       {model.get('architecture') or 'N/A'}"
     )
 
@@ -202,6 +134,17 @@ class LMStudioModelSelectorNode(io.ComfyNode):
         )
 
     @classmethod
+    def validate_inputs(cls, **kwargs) -> bool | str:
+        # Dynamic model keys are validated against the server catalog in execute().
+        # This override prevents the static Combo stub from rejecting them locally.
+        return validate_common_inputs(
+            port=kwargs.get("port", 1234),
+            timeout_seconds=60,
+            host=kwargs.get("host", "localhost"),
+            model_key=kwargs.get("model_key", "") or "",
+        )
+
+    @classmethod
     def execute(
         cls,
         host: str,
@@ -231,8 +174,20 @@ class LMStudioModelSelectorNode(io.ComfyNode):
         # Normalize inputs
         host = (host or "localhost").strip()
         port = int(port or 1234)
-        api_token = str(api_token).strip() if api_token and api_token is not False else ""
-        model_key = (model_key or "").strip()
+        api_token = resolve_api_token(api_token)
+        model_key = str(model_key).strip() if model_key else ""
+
+        validation = validate_common_inputs(
+            port=port,
+            timeout_seconds=60,
+            host=host,
+            model_key=model_key,
+        )
+        if validation is not True:
+            return io.NodeOutput(
+                "",
+                ui=ui.PreviewText(validation, cls=cls),
+            )
 
         if not host:
             host = "localhost"

@@ -11,7 +11,8 @@
  *       onSelected: (item) => { ... }
  *   });
  *
- *   dropdown.render(container);       // attach to DOM
+ *   const container = dropdown.create();  // build DOM
+ *   parent.appendChild(container);        // attach to DOM
  *   dropdown.setItems(models);        // populate
  *   dropdown.select("key");           // set selection
  */
@@ -249,6 +250,7 @@ class LMDropdown {
                 this._selectedKey = item.key;
                 this._updateInput();
                 this._renderList();
+                this.close();
                 if (this.onSelected) this.onSelected(item);
             });
             this._list.appendChild(el);

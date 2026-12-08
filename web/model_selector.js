@@ -52,6 +52,12 @@ app.registerExtension({
             initModelSelectorWidget(this);
         };
     },
+
+    loadedGraphNode(node) {
+        if (node.type === NODE_ID) {
+            node._lmRefreshModels?.();
+        }
+    },
 });
 
 /**
@@ -130,11 +136,17 @@ function initModelSelectorWidget(node) {
             minHeight: 120,
             getValue: () => widget._value || "",
             setValue: (v) => { widget._value = v; },
-            onRemove: () => dropdown.destroy(),
+            onRemove: () => {
+                widget._fetchController?.abort();
+                node._lmRefreshModels = null;
+                dropdown.destroy();
+            },
         }
     );
     widget._value = "";
     widget._models = [];
+    widget._fetchController = null;
+    widget._populateGeneration = 0;
 
     btn.addEventListener("click", async () => {
         btn.classList.add("lm-loading");
@@ -148,7 +160,9 @@ function initModelSelectorWidget(node) {
         }
     });
 
-    populateCombo(node, widget, dropdown, infoDiv, statusDiv);
+    node._lmRefreshModels = () =>
+        populateCombo(node, widget, dropdown, infoDiv, statusDiv);
+    node._lmRefreshModels();
 }
 
 /**
@@ -226,6 +240,7 @@ function selectModel(node, widget, infoDiv, statusDiv, model) {
     infoDiv.textContent = formatModelInfo(model);
     infoDiv.style.display = "block";
     statusDiv.textContent = `Selected: ${model.key}`;
+    statusDiv.style.color = "";
 }
 
 /**
@@ -238,6 +253,12 @@ function selectModel(node, widget, infoDiv, statusDiv, model) {
  * @param {HTMLElement} statusDiv - Status element
  */
 async function populateCombo(node, widget, dropdown, infoDiv, statusDiv) {
+    widget._fetchController?.abort();
+    const controller = new AbortController();
+    const generation = widget._populateGeneration + 1;
+    widget._populateGeneration = generation;
+    widget._fetchController = controller;
+
     const host = node.widgets?.find((w) => w.name === "host")?.value || "localhost";
     const port = node.widgets?.find((w) => w.name === "port")?.value || 1234;
     const apiToken = node.widgets?.find((w) => w.name === "api_token")?.value || "";
@@ -253,6 +274,7 @@ async function populateCombo(node, widget, dropdown, infoDiv, statusDiv) {
                 port: port,
                 api_token: apiToken,
             }),
+            signal: controller.signal,
         });
 
         if (!response.ok) {
@@ -265,6 +287,9 @@ async function populateCombo(node, widget, dropdown, infoDiv, statusDiv) {
         const data = await response.json();
         if (data.error) {
             throw new Error(data.error);
+        }
+        if (widget._populateGeneration !== generation) {
+            return;
         }
 
         const models = Array.isArray(data.models) ? data.models : [];
@@ -286,16 +311,36 @@ async function populateCombo(node, widget, dropdown, infoDiv, statusDiv) {
 
         const current = getSelectedKey(node);
         const stillExists = models.find((m) => m.key === current);
+        if (current && !stillExists) {
+            dropdown.select("");
+            dropdown.setInputPlaceholder(`Saved model unavailable: ${current}`);
+            statusDiv.textContent = `Saved model not found: ${current}`;
+            statusDiv.style.color = "#ff6b6b";
+            infoDiv.textContent =
+                `The saved model '${current}' is not available on this server. ` +
+                "The saved key has been preserved; choose a model explicitly.";
+            infoDiv.style.display = "block";
+            setSelectedKey(node, current);
+            return;
+        }
+
         const target = stillExists || models[0];
 
         dropdown.select(target.key);
         selectModel(node, widget, infoDiv, statusDiv, target);
     } catch (error) {
+        if (error.name === "AbortError" || widget._populateGeneration !== generation) {
+            return;
+        }
         widget._models = [];
         dropdown.setItems([]);
         infoDiv.style.display = "none";
         statusDiv.textContent = `❌ ${error.message}`;
         statusDiv.style.color = "#ff6b6b";
+    } finally {
+        if (widget._populateGeneration === generation) {
+            widget._fetchController = null;
+        }
     }
 }
 

@@ -8,15 +8,25 @@ whenToUse: When changing web/**, extension registration, frontend lifecycle, CSS
 # comfyui-js — JavaScript Extensions: Base Infrastructure
 
 This document defines the rules, best practices, and modern standards for an AI code agent
-when creating client‑side JavaScript extensions for ComfyUI. Following these guidelines
-ensures seamless integration, avoids deprecated patterns, and guarantees compatibility
-with the current ComfyUI web interface (2025–2026).
+when creating client-side JavaScript extensions for ComfyUI.
 
-> **Companion document:** For creating custom widgets, DOM elements, buttons, and
-> interactive UI controls inside nodes, see **ComfyUI_JS_Widgets.md**.
+> **Current baseline:** Reconciled with current official documentation on 2026-12-07.
+> The local ComfyUI 0.47.3 runtime has frontend package 1.61.15 installed. Static backend
+> checks do not prove compatibility with that frontend; verify behavior in the real UI.
+
+> **Companion document:** For custom widgets, DOM elements, buttons, and interactive UI
+> controls inside nodes, see `skill:comfyui-widgets`.
 
 - Main documentation: https://docs.comfy.org/custom-nodes/js/javascript_overview
 - Extension hooks: https://docs.comfy.org/custom-nodes/js/javascript_hooks
+- Widget system migration: https://docs.comfy.org/custom-nodes/js/widgets-migration
+- Node ID migration: https://docs.comfy.org/custom-nodes/js/node-id-migration
+- Link registration migration: https://docs.comfy.org/custom-nodes/js/link-registration-migration
+- Connection callback migration: https://docs.comfy.org/custom-nodes/js/connection-callbacks-migration
+- Serialization migration: https://docs.comfy.org/custom-nodes/js/serialization-callbacks-migration
+- PrimeVue removal: https://docs.comfy.org/custom-nodes/js/primevue-removal-migration
+- Node geometry migration: https://docs.comfy.org/custom-nodes/js/node-geometry-migration
+- Canvas Pointer API: https://docs.comfy.org/custom-nodes/js/canvas-pointer-api
 - Context menu migration: https://docs.comfy.org/custom-nodes/js/context-menu-migration
 - Settings: https://docs.comfy.org/custom-nodes/js/javascript_settings
 - Dialogs: https://docs.comfy.org/custom-nodes/js/javascript_dialog
@@ -34,14 +44,16 @@ with the current ComfyUI web interface (2025–2026).
 
 ## 🎯 Core Principles
 
-- **Use official hooks:** Never hijack prototypes of `LGraphCanvas`, `ComfyNode`, or `app` methods directly. Rely on `getCanvasMenuItems`, `getNodeMenuItems`, `commands`, `menuCommands`, `app.extensionManager`, etc.
+- **Use official hooks:** Prefer extension hooks and public node/graph methods over hijacking prototypes of `LGraphCanvas`, `ComfyNode`, or `app`. Use `getCanvasMenuItems`, `getNodeMenuItems`, `commands`, `menuCommands`, `app.extensionManager`, etc.
 - **Unique naming:** Extension names must be globally unique (e.g., `publisher_id.feature_name`). Event names for `CustomEvent` and `api.addEventListener` must follow the same pattern.
-- **Stateless and side‑effect free:** Extensions should be self‑contained. Avoid polluting the global namespace (`window.*`).
-- **Clean up resources:** Always remove event listeners when nodes are deleted or graphs are cleared to prevent memory leaks. Use `AbortController` with signals.
-- **Graceful degradation:** If your extension depends on specific nodes, features, or API availability, check for existence and fail silently when missing.
+- **Stateless and side-effect free:** Extensions should be self-contained. Avoid polluting the global namespace (`window.*`).
+- **Current IDs:** Treat `node.id`, `LLink.origin_id` and `LLink.target_id` as strings at frontend boundaries; serialized payloads may still contain legacy numeric IDs.
+- **Store-backed state:** Use public widget/graph methods. Do not import Pinia, widget-value, topology or layout stores into extension code.
+- **Clean up resources:** Remove event listeners when their owner is deleted or graphs are cleared. Use `AbortController` and `graph.events` where appropriate.
+- **Graceful degradation:** If your extension depends on specific nodes, features, or API availability, check for existence and provide a useful fallback when missing.
 - **Compatibility:** Do not interfere with other extensions. Prefer composition over overriding.
 - **Security:** Never use `eval()`, `new Function()`, `innerHTML` with unsanitised data, or expose sensitive information.
-- **Subgraph Awareness:** Always account for nested subgraphs when traversing the workflow or listening to node events.
+- **Subgraph Awareness:** Account for nested subgraphs when traversing the workflow or listening to node events.
 
 ---
 
@@ -157,6 +169,17 @@ loadedGraphNode (×N) → afterConfigureGraph → setup
 
 When loading a workflow or adding a node, a subset of these is called.
 
+### Saved-state initialization
+
+`nodeCreated` and LiteGraph `onNodeCreated` can run before saved widget values are restored.
+Do not let a fast initial fetch overwrite workflow state with defaults. Initialize resources
+at creation, then use `loadedGraphNode(node)` or the relevant post-configuration hook for a
+refresh that must read saved values. Cancel stale initial requests with `AbortController`
+and a generation guard; arbitrary sleeps are not a lifecycle contract.
+
+For creation, selection, missing-value, reload and cleanup verification, use
+`skill:comfyui-verification` §8 and §9.6.
+
 ### `setup()` — Post‑init, UI ready
 Use for adding DOM event listeners, server message listeners (`app.api.addEventListener`), top‑bar menu additions, and `app.extensionManager` UI components.
 Do not rely on the graph being fully loaded; use `afterConfigureGraph` for that.
@@ -213,18 +236,35 @@ Safe to traverse the full graph (including subgraphs).
 
 | Property | Description |
 | --- | --- |
-| `node.id` | Numeric id within the graph. |
-| `node.type` | Unique node type string (Python class). |
-| `node.comfyClass` | Python class name (same as `type` usually). |
-| `node.inputs` | Array of input slots (`name`, `type`, `link`). |
-| `node.outputs` | Array of output slots. |
-| `node.widgets` | Array of all widgets (active or converted to inputs). |
-| `node.widgets_values` | Current widget values. |
+| `node.id` | String node ID within the graph; legacy serialized workflows may contain numbers. |
+| `node.type` | Unique node type string (Python class or V3 node ID). |
+| `node.comfyClass` | Python class name; do not assume it always equals the V3 `node.type`. |
+| `node.inputs` | Array of input slots. Prefer node connection methods over deprecated `input.link` reads. |
+| `node.outputs` | Array of output slots. Prefer node connection methods over deprecated `output.links` reads. |
+| `node.widgets` | Array of widgets when assigned; may be `undefined`. Use optional reads and public add/remove methods. |
+| `node.widgets_values` | Serialized widget values. |
+| `node.properties` | Stable per-node extension data persisted in the workflow. |
 | `node.mode` | `0` = normal, `2` = muted, `4` = bypassed. |
 | `node.size` | `[width, height]`. |
 | `node.pos` | `[x, y]` canvas position. |
 | `node.graph` | Reference to the containing `LGraph`. |
 | `node.subgraph` | If node is a subgraph, its internal `LGraph` instance. |
+
+### Current store-backed contracts
+
+- Widget values live in a frontend store, but extension code continues to use
+  `node.widgets`, `widget.value`, `node.addWidget()`, `node.addCustomWidget()`,
+  `node.addDOMWidget()` and `node.removeWidget()`.
+- `node.widgets` may be `undefined`; use `node.widgets?.find(...)` for reads. Do not splice
+  the array to remove a widget because that skips slot and stored-value cleanup.
+- `graph.links` is a store-backed compatibility view. Prefer graph connection APIs and
+  callback arguments. If iterating it, acquire a fresh iterator after topology changes.
+- Use `node.getInputLink()`, `node.isInputConnected()`, `node.getOutputNodes()` and related
+  methods instead of deprecated `input.link` / `output.links` reads.
+- Persist custom extension data in `node.properties` or `graph.extra`. Ad hoc fields such
+  as `node._data` may hold runtime caches but are not a persistence contract.
+- `node.pos` and `node.size` remain supported. Use `getBounding()` / `boundingRect` for
+  rendered bounds, especially with the Vue renderer; do not access the layout store.
 
 ---
 
@@ -280,7 +320,7 @@ Use the declarative `submenu` property:
 
 ## 🎨 Modern UI Components (Extension Manager API)
 
-ComfyUI provides built‑in UI components via `app.extensionManager`. **Never build custom modals, toasts, or settings panels from scratch.** Use the official APIs to ensure native look and feel, proper PrimeVue theming, and cross‑platform compatibility (desktop & web).
+ComfyUI provides built-in UI components via `app.extensionManager`. Prefer these official APIs for settings, dialogs, toasts and panels. The host frontend no longer installs PrimeVue: use the current design-system theme variables and supported component props rather than PrimeVue globals, CSS variables or assumptions about PrimeVue DOM.
 
 ### ⚙️ Settings API
 Expose user‑configurable settings in the ComfyUI Settings panel.
@@ -297,19 +337,15 @@ settings: [
         onChange: (newVal, oldVal) => {
             console.log(`Setting changed from ${oldVal} to ${newVal}`);
         }
-    },
-    {
-        id: "MyExt.ApiKey",
-        category: ["MyExt", "Credentials"],
-        name: "API Key",
-        type: "text",
-        defaultValue: "",
-        attrs: { type: "password" } // Pass PrimeVue props via attrs
     }
 ]
 ```
 
+Use only `attrs` supported by the current setting type. PrimeVue-only props such as
+`showButtons`, `maxFractionDigits`, `editable` and `filter` no longer have an effect.
+
 **Reading/Writing Settings programmatically:**
+
 ```javascript
 const isEnabled = app.extensionManager.setting.get('MyExt.EnableFeature');
 await app.extensionManager.setting.set('MyExt.EnableFeature', true);
@@ -355,7 +391,7 @@ Persistent tabs on the left sidebar.
 async setup() {
     app.extensionManager.registerSidebarTab({
         id: "myExt.sidebar",
-        icon: "pi pi-compass", // PrimeVue, MDI, or FontAwesome icons
+        icon: "icon-[lucide--compass]",
         title: "My Tools",
         tooltip: "Open My Tools Panel",
         type: "custom",
@@ -391,7 +427,7 @@ commands: [
     {
         id: "myExt.batchProcess",
         label: "Batch Process",
-        icon: "pi pi-bolt",
+        icon: "icon-[lucide--zap]",
         function: (selectedItem) => {
             console.log("Processing selection:", app.canvas.selectedItems);
         }
@@ -414,12 +450,12 @@ aboutPageBadges: [
     {
         label: "Documentation",
         url: "https://example.com/docs",
-        icon: "pi pi-book"
+        icon: "icon-[lucide--book-open]"
     },
     {
         label: "GitHub",
         url: "https://github.com/username/repo",
-        icon: "pi pi-github"
+        icon: "icon-[lucide--github]"
     }
 ]
 ```
@@ -434,7 +470,7 @@ commands: [
     {
         id: "myCommandId",          // unique command id
         label: "My Command",        // display text
-        icon: "pi pi-star",         // optional icon
+        icon: "icon-[lucide--star]",         // optional icon
         function: () => { /* ... */ }
     }
 ]
@@ -505,9 +541,15 @@ For settings in `settings.json`, replace dots with underscores in the key: `"MyE
 ## 🔁 Subgraphs
 
 Subgraphs introduce nested `LGraph` instances. **Node IDs have three distinct forms:**
-1. `node.id` (Number): Local to the immediate graph level.
-2. Execution ID (String `"1:2:3"`): Used by backend / `UNIQUE_ID`.
-3. Locator ID (String `":"`): Used for UI state, badges, and errors.
+1. `node.id` (String): Local to the immediate graph level. Legacy serialized workflows and
+   API payloads may still contain numeric IDs; normalize at that boundary.
+2. Execution ID (String `"1:2:3"`): Used by backend progress messages and `UNIQUE_ID`.
+3. Locator ID (String `"<uuid>:<localId>"` or `"<localId>"`): Used for UI state, badges,
+   and errors.
+
+`LLink.origin_id` and `LLink.target_id` are also strings at frontend boundaries. Link IDs
+and reroute IDs remain numbers. Do not use numeric comparisons for subgraph boundary
+sentinels; compare `"-10"` and `"-20"` or normalize both sides.
 
 ### Traversing all nodes:
 Write a recursive walker that checks `node.subgraph`.
@@ -687,11 +729,17 @@ api.interrupt = function() { ... };   // DEPRECATED
 
 // 4. Unmanaged Event Listeners (memory leaks)
 document.getElementById("queue-button").addEventListener("click", myFunc);
-app.api.addEventListener("execution_start", myFunc); // Without cleanup in onRemoved
+app.api.addEventListener("execution_start", myFunc); // Without owner cleanup
 
-// 5. Direct DOM manipulation of ComfyUI internals (unless absolutely necessary)
-// 6. Using eval(), new Function(), or innerHTML with unsanitised content
-// 7. Polluting global namespace
+// 5. Deprecated state access and host implementation dependencies
+const linkId = input.link;                 // use node.getInputLink(slot)
+const links = output.links;                // use node connection methods
+const primevue = app.config.globalProperties.$primevue; // host PrimeVue is removed
+useWidgetValueStore();                     // internal store, not extension API
+
+// 6. Direct DOM manipulation of ComfyUI internals (unless absolutely necessary)
+// 7. Using eval(), new Function(), or innerHTML with unsanitised content
+// 8. Polluting global namespace
 window.myCustomVariable = "bad";
 ```
 
@@ -724,8 +772,12 @@ window.myCustomVariable = "bad";
 ## ✅ Validation Checklist (JS Extensions)
 
 - [ ] Extension uses `app.registerExtension` with a globally unique `name`.
-- [ ] No prototype monkey‑patching (`LGraphCanvas.prototype`, `nodeType.prototype`).
+- [ ] No avoidable prototype monkey-patching; any retained legacy wrapper preserves the prior callback and has a verified reason.
 - [ ] No overriding of `api.interrupt` or other API methods.
+- [ ] Node and link IDs are handled as strings at frontend boundaries.
+- [ ] Connection state uses public node methods or callback arguments, not `input.link` / `output.links`.
+- [ ] Widget and graph access uses public APIs; no direct Pinia/layout/widget-store access.
+- [ ] Custom persisted data uses `node.properties` or `graph.extra`.
 - [ ] Context menus implemented via `getCanvasMenuItems` / `getNodeMenuItems`.
 - [ ] Topbar additions use `commands` + `menuCommands` (if applicable).
 - [ ] Command IDs and event names follow `publisher_id.event` format.
@@ -735,6 +787,7 @@ window.myCustomVariable = "bad";
 - [ ] Event listeners on subgraphs clean up with `AbortController` in `onRemoved`.
 - [ ] Internationalization files placed in `locales/<lang>/` and follow required structure.
 - [ ] Modern UI (toasts, dialogs, settings) uses `app.extensionManager` API.
+- [ ] New UI does not depend on host PrimeVue and uses Lucide rather than new `pi pi-*` icons.
 - [ ] No `eval()`, no unsanitised `innerHTML`, no global namespace pollution.
 - [ ] Extension works without breaking standard ComfyUI functionality.
 
@@ -754,6 +807,14 @@ window.myCustomVariable = "bad";
 - [Sidebar & Bottom Panel Tabs](https://docs.comfy.org/custom-nodes/js/javascript_sidebar_tabs)
 - [Selection Toolbox](https://docs.comfy.org/custom-nodes/js/javascript_selection_toolbox)
 - [Annotated Examples](https://docs.comfy.org/custom-nodes/js/javascript_examples)
+- [Widget System Migration](https://docs.comfy.org/custom-nodes/js/widgets-migration)
+- [Node ID Migration](https://docs.comfy.org/custom-nodes/js/node-id-migration)
+- [Link Registration Migration](https://docs.comfy.org/custom-nodes/js/link-registration-migration)
+- [Connection Callback Migration](https://docs.comfy.org/custom-nodes/js/connection-callbacks-migration)
+- [Serialization Callback Migration](https://docs.comfy.org/custom-nodes/js/serialization-callbacks-migration)
+- [PrimeVue Removal Migration](https://docs.comfy.org/custom-nodes/js/primevue-removal-migration)
+- [Node Geometry Migration](https://docs.comfy.org/custom-nodes/js/node-geometry-migration)
+- [Canvas Pointer API](https://docs.comfy.org/custom-nodes/js/canvas-pointer-api)
 - [i18n Support](https://docs.comfy.org/custom-nodes/i18n)
 
 > **Agent Reminder:** Always generate code using the modern JavaScript extension API.

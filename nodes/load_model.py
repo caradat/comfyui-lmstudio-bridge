@@ -11,6 +11,7 @@ from comfy_api.latest import io, ui
 from comfy_api.v0_0_2 import ComfyAPISync
 
 from ..core.client import fetch_models_list
+from ..core.config import resolve_api_token
 from ..core.models import (
     ensure_model_loaded,
     get_effective_model,
@@ -23,6 +24,7 @@ from ..core.types import (
     LMSLoadConfig,
     _filter_http_payload,
 )
+from ..core.validation import validate_common_inputs
 
 # Global progress reporter for ComfyUI UI
 _api_sync = ComfyAPISync()
@@ -219,6 +221,15 @@ class LMStudioLoadModelNode(io.ComfyNode):
         )
 
     @classmethod
+    def validate_inputs(cls, **kwargs) -> bool | str:
+        return validate_common_inputs(
+            port=kwargs.get("port", 1234),
+            timeout_seconds=kwargs.get("timeout_seconds", 300),
+            host=kwargs.get("host", "localhost"),
+            model_key="",
+        )
+
+    @classmethod
     def execute(
         cls,
         load_config=None,
@@ -248,9 +259,7 @@ class LMStudioLoadModelNode(io.ComfyNode):
         inf_cfg = _resolve_inference_config(inference_config)
 
         host = (host or "localhost").strip()
-        api_token = (
-            str(api_token).strip() if api_token and api_token is not False else ""
-        )
+        api_token = resolve_api_token(api_token)
 
         # Resolve effective model_key with priority:
         # 1. load_config.model_key (if non-empty)
@@ -265,6 +274,15 @@ class LMStudioLoadModelNode(io.ComfyNode):
         elif inf_model_key:
             effective_model = inf_model_key
 
+        validation = validate_common_inputs(
+            port=port,
+            timeout_seconds=timeout_seconds,
+            host=host,
+            model_key=effective_model,
+        )
+        if validation is not True:
+            return cls._error_output(load_cfg, inf_cfg, validation)
+
         models_list = None
 
         if not effective_model:
@@ -275,9 +293,7 @@ class LMStudioLoadModelNode(io.ComfyNode):
                 return cls._error_output(load_cfg, inf_cfg, error)
 
             if debug:
-                print(
-                    f"[LM Studio Load Model] Auto-detected model: {effective_model}"
-                )
+                print(f"[LM Studio Load Model] Auto-detected model: {effective_model}")
         else:
             # Validate model exists in catalog
             models_list, error = fetch_models_list(host, port, api_token, debug)
@@ -305,7 +321,9 @@ class LMStudioLoadModelNode(io.ComfyNode):
         load_params = {}
         if load_cfg:
             load_params = _filter_http_payload(load_cfg.to_dict())
-            load_params.pop("model_key", None)  # model_key is positional, not HTTP param
+            load_params.pop(
+                "model_key", None
+            )  # model_key is positional, not HTTP param
 
         # Ensure model is loaded with progress reporting
         status_msg = ""

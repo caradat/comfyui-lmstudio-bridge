@@ -16,6 +16,10 @@ constructors or `NodeOutput` structures.
   typed dataflow objects.
 - A node's `execute` signature must accept the schema's inputs, and every return path must
   supply values in the exact declared output order and count.
+- Dynamic Combo values require a server-side validation contract. JavaScript option updates
+  do not change the Python options used by `validate_prompt`.
+- `AnyType` erases wire-type identity. Never trigger typed side effects from a dictionary
+  merely because it contains a shared key such as `model_key`.
 - Dictionaries used to reconstruct config dataclasses must match the dataclass fields.
   Optional values represented by `None` must have an explicit serialization contract.
 - `ui.PreviewText` controls display; it does not replace a declared data output.

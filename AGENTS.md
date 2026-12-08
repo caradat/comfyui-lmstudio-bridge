@@ -27,8 +27,9 @@ another project's rules.
 | `core/api.py`, `core/validation.py`, authentication or host handling | `.gigacode/rules/LMSTUDIO-API.md`, `skill:lmstudio-api`, and LMBridge security rules |
 | `core/image.py` | LMBridge image-processing rules and `skill:lmstudio-api` for image input format |
 | `web/**`, widgets, CSS, JS ↔ Python communication | Both ComfyUI JS digests, then `skill:comfyui-js` and `skill:comfyui-widgets` — relevant sections including cleanup |
-| IDE, Python, venv and interpreter configuration | `.gigacode/rules/ComfyUI_IDE.md`, then `skill:comfyui-ide` |
-| Commits and commit messages | `.gigacode/rules/Git.md`; never commit without a direct user instruction |
+| New project environment/bootstrap, IDE, Python, venv and interpreter configuration | `.gigacode/rules/ComfyUI_IDE.md`, then `skill:comfyui-ide` |
+| Runtime audits, real ComfyUI startup, `/prompt`, mocks or browser verification | `.gigacode/rules/ComfyUI_Verification.md`, `skill:comfyui-ide` for paths, then `skill:comfyui-verification` |
+| Commits, stage completion and commit messages | `.gigacode/rules/Git.md`; commit/push only after a reviewed, verified stage |
 | `AGENTS.md`, `.gigacode/**`, `.agents/**` | This file and LMBridge documentation-maintenance rules |
 
 When a task explicitly requires a full audit, broader reading is allowed. Otherwise use
@@ -37,8 +38,8 @@ targeted skill sections instead of loading the entire ruleset or every node file
 ## Skills
 
 Project skills are `lmstudio-bridge`, `lmstudio-api`, `comfyui-backend`, `comfyui-data`,
-`comfyui-js`, `comfyui-widgets` and `comfyui-ide`. Invoke the relevant ones through the
-Skill tool when present in the available-skills catalog.
+`comfyui-js`, `comfyui-widgets`, `comfyui-ide` and `comfyui-verification`. Invoke the relevant
+ones through the Skill tool when present in the available-skills catalog.
 
 Each Kimi loader lives at `.agents/skills/<name>/SKILL.md` and points to the canonical body
 at `.gigacode/skills/<name>/SKILL.md`. If the Skill tool or catalog entry is unavailable,
@@ -56,8 +57,9 @@ current catalog.
   Studio verification unless the real scenario was executed.
 - Do not create tests or other scaffolding in a project without an established test
   suite unless the user asks for it.
-- Do not commit, stage, push or rewrite Git history without explicit user authorization
-  for that operation.
+- After a completed stage, you may commit and push under the conditions in
+  `.gigacode/rules/Git.md`. Never force-push or rewrite history without a separate direct
+  user instruction.
 
 ## Documentation maintenance
 

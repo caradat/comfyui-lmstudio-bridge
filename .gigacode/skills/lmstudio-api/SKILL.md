@@ -10,10 +10,12 @@ core is `rule:LMSTUDIO-API`; project behavior is in `.gigacode/rules/LMBridge_No
 
 Adapted from OmniPicture's `lmstudio-api` skill on 2026-12-05. The source was checked
 against lmstudio.ai documentation on 2026-11-04 and 2026-11-08, with live checks on
-2026-11-09 through 2026-11-24. Those dates describe verification in the source project;
-this rules-only adaptation did not rerun the probes. Live results can be model- or
-version-specific, so statements marked *verified live* are evidence, not universal
-guarantees.
+2026-11-09 through 2026-11-24. Official REST chat, model list/load/unload, download,
+download-status, streaming and authentication pages were read again on 2026-12-07 for
+this repository; no new live API probes were run during that documentation pass.
+The live-check dates describe verification in the source project; the 2026-12-07 pass was
+documentation-only in this repository. Live results can be model- or version-specific, so
+statements marked *verified live* are evidence, not universal guarantees.
 
 ## 1. Overview
 
@@ -249,12 +251,14 @@ Common body fields:
 |---|---|---|---|
 | `model` | string | yes | Model key. |
 | `context_length` | number | no | Loaded context window. |
-| `parallel` | number | no | Maximum parallel predictions. |
 | `eval_batch_size` | number | no | Input tokens per batch, llama.cpp only. |
 | `flash_attention` | boolean | no | Flash Attention, llama.cpp only. |
 | `num_experts` | number | no | Active MoE experts, llama.cpp only. |
 | `offload_kv_cache_to_gpu` | boolean | no | KV cache offload, llama.cpp only. |
 | `echo_load_config` | boolean | no | Return final load config; default false. |
+
+`parallel` appears in `loaded_instances[].config`, but is not listed as a request field in
+the current official Load documentation. Do not add it to load payloads from this reference.
 
 The load schema is strict. Live checks also accepted `physical_batch_size`, `lazy_mode`,
 `context_checkpoints`, `reasoning_budget_message` and speculative-decoding fields. Do
@@ -307,6 +311,13 @@ when appropriate.
   optional `quantization` for Hugging Face links.
 - `GET /api/v1/models/download/status/:job_id`: reports job state and, when available,
   byte counts, speed and estimated completion.
+
+Download initiation returns `status` (`downloading`, `paused`, `completed`, `failed` or
+`already_downloaded`) and usually `job_id`; the id is absent for `already_downloaded`.
+Status responses use `downloading`, `paused`, `completed` or `failed`, with conditional
+`downloaded_bytes`, `total_size_bytes`, `bytes_per_second`, `started_at`, `completed_at`
+and `estimated_completion` fields. Parse fields conditionally rather than assuming every
+status carries the same shape.
 
 These endpoints are not currently used by this repository.
 

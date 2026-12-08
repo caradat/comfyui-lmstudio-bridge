@@ -1,8 +1,8 @@
 ---
 name: comfyui-ide
-description: "Local development environment: isolated uv venv, Ruff, optional VS Code, ComfyUI Desktop PYTHONPATH, safe package installation and runtime verification."
+description: "Reusable ComfyUI project bootstrap and local environment: runtime discovery, isolated uv venv, runtime dependencies, repository layout, Ruff, VS Code, PYTHONPATH, process secrets and runtime verification."
 type: prompt
-whenToUse: When configuring Python, pip, uv, venv, VS Code, Ruff, imports, local checks, Desktop paths or runtime dependencies.
+whenToUse: When starting a ComfyUI node project or configuring Python, pip, uv, venv, VS Code, Ruff, imports, local checks, ComfyUI paths, secrets or runtime dependencies.
 ---
 
 # ComfyUI IDE skill loader

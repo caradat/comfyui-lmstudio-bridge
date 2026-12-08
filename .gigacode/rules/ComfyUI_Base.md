@@ -35,6 +35,8 @@ reference before changing root registration, node structure, execution or packag
   `.venv` is for development tools and checks only.
 - Run targeted static checks after edits, then verify custom-node loading through real
   ComfyUI startup. Static checks and standalone imports are not runtime verification.
+- For server startup, real prompt validation, `/prompt` workflows, external-service mocks
+  and browser verification, load `skill:comfyui-verification` and record the evidence level.
 
 Detailed workflows, input options, lazy inputs, fingerprinting, progress reporting and
 migration rules are in `.gigacode/skills/comfyui-backend/SKILL.md`.

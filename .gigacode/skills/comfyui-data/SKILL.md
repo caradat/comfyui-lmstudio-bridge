@@ -9,8 +9,9 @@ whenToUse: When changing core/types.py, node schemas, custom types, input or out
 
 This document describes the built-in data types of the ComfyUI API V3, including all documented and advanced constructor parameters, plus the exact Python structures required for complex outputs.
 
-> **Version**: Updated with complete field lists, corrected data structures, and full parameter tables  
-> **Source**: [`_io.py`](https://raw.githubusercontent.com/Comfy-Org/ComfyUI/master/comfy_api/latest/_io.py)
+> **Version**: Reconciled with ComfyUI 0.47.3 and current V3 migration documentation on 2026-12-07
+> **Sources**: the local installation's `comfy_api/latest/_io.py` (authoritative for runtime signatures) and [upstream `_io.py`](https://raw.githubusercontent.com/Comfy-Org/ComfyUI/master/comfy_api/latest/_io.py)
+> **Migration guide**: https://docs.comfy.org/custom-nodes/v3_migration
 
 ---
 
@@ -33,6 +34,34 @@ from comfy_api.latest import io, ComfyNode, NodeOutput
 - Data types are set via `io.*.Input` / `io.*.Output` classes.
 - All types have attributes `Type` (type hint) and `io_type` (string identifier).
 - **Input parameter name is `id`** (not `name`) — this matches the source API exactly.
+
+## Dynamic Combo and `AnyType` contracts
+
+### Dynamic Combo values
+
+Server-side prompt validation compares Combo values against the options in the Python
+schema. Frontend-only updates to `widget.options.values` do not mutate that schema. For a
+Python stub such as `io.Combo.Input("model_key", options=[""])`, a non-empty dynamic key is
+rejected with `value_not_in_list` unless the node supplies an appropriate `validate_inputs`
+contract.
+
+- Validate the dynamic key format and current catalog yourself; do not blindly return `True`.
+- Inputs requested by a custom validation function skip corresponding default checks, so
+  preserve min/max, host/port and other security validation manually.
+- Revalidate at `execute` for linked values and direct invocation.
+- Verify with real `execution.validate_prompt()` and a real `/prompt` workflow. See
+  `skill:comfyui-verification` §3.3 and §9.1.
+
+### `AnyType` and typed dictionaries
+
+`AnyType` accepts unrelated data and does not preserve the original custom wire type for
+runtime branching. A dictionary with `model_key` can be an inference config, load config or
+arbitrary user data. Shared field presence is not a type discriminator.
+
+For side effects restricted to a typed config, accept the actual dataclass or require an
+exact dictionary shape matching all of its dataclass fields. Otherwise treat the value as
+opaque passthrough data. Add a negative check with a different config containing the same
+common key.
 
 ---
 
@@ -97,6 +126,7 @@ from comfy_api.latest import io, ComfyNode, NodeOutput
 |------|----------------|-------------|
 | Voxels | `io.Voxel` | `VOXEL` |
 | Meshes | `io.Mesh` | `MESH` |
+| Gaussian splats | `io.Splat` | `SPLAT` |
 | File 3D (any) | `io.File3DAny` | `File3D` |
 | File 3D GLB | `io.File3DGLB` | `File3D` |
 | File 3D GLTF | `io.File3DGLTF` | `File3D` |
@@ -104,6 +134,12 @@ from comfy_api.latest import io, ComfyNode, NodeOutput
 | File 3D OBJ | `io.File3DOBJ` | `File3D` |
 | File 3D STL | `io.File3DSTL` | `File3D` |
 | File 3D USDZ | `io.File3DUSDZ` | `File3D` |
+| File 3D PLY | `io.File3DPLY` | `File3D` |
+| File 3D SPLAT | `io.File3DSPLAT` | `File3D` |
+| File 3D SPZ | `io.File3DSPZ` | `File3D` |
+| File 3D KSPLAT | `io.File3DKSPLAT` | `File3D` |
+| File 3D splat (any supported container) | `io.File3DSplatAny` | `File3D` |
+| File 3D point cloud (any supported container) | `io.File3DPointCloudAny` | `File3D` |
 | Load 3D Camera | `io.Load3DCamera` | `CameraInfo` (TypedDict) |
 | Load 3D Model Info | `io.Load3DModelInfo` | `list[Model3DTransform]` |
 | Load 3D | `io.Load3D` | `Model3DDict` |
@@ -112,12 +148,12 @@ from comfy_api.latest import io, ComfyNode, NodeOutput
 ### 6. Flow Control and Dynamic Types
 | Type | Purpose | Python type |
 |------|---------|---------|
-| `io.AnyType` | Accepts any type. **Use `io.AnyType` (not the string `"*"`)** for passthrough nodes. Disables type checking. | `dict[str, Any]` |
-| `io.MultiType` | input that accepts several distinct types | `dict[str, Any]`  |
-| `io.MatchType` | types matched by a template pattern | `dict[str, Any]` |
-| `io.Autogrow` | dynamically creates inputs with a prefix/naming scheme | varies (same as template allows) |
-| `io.DynamicCombo` | dropdown that changes which inputs appear | varies |
-| `io.DynamicSlot` | a dynamic connection slot | Any |
+| `io.AnyType` | Accepts any type. **Use `io.AnyType` (not the string `"*"`)** for passthrough nodes. Disables static connection type checking. | `Any` |
+| `io.MultiType` | Input that accepts several distinct types | `Any` |
+| `io.MatchType` | Types matched by a template pattern | `Any` |
+| `io.Autogrow` | Dynamically creates inputs with a prefix/naming scheme | `dict[str, Any]` in `execute` |
+| `io.DynamicCombo` | Dropdown that changes which inputs appear | `dict[str, Any]` containing the selected key and its inputs |
+| `io.DynamicSlot` | Advanced dynamic connection slot | varies |
 
 **Supplement: Examples and details**
 - **`io.AnyType`** – The preferred way to accept any type. **Never use the literal string `"*"`** as a type; it is not officially supported and may break connections. Use `io.AnyType.Input(id="...")` and `io.AnyType.Output()` instead.
@@ -147,6 +183,15 @@ from comfy_api.latest import io, ComfyNode, NodeOutput
 | `io.Histogram` | `list[int]` |
 | `io.Range` | `RangeInput` (range widget) |
 | `io.LossMap` | `LossMapDict` (dict with `loss: list[torch.Tensor]`) |
+| `io.Dict` | `dict` |
+| `io.Array` | `list` |
+| `io.Layers` | `Layers.Document` (version, optional canvas and layer items) |
+| `io.Compositor` | `Compositor.LayerState` (canvas, layers and optional state) |
+| `io.CameraInfoState` | `dict`; input-only widget type |
+| `io.Colors` | `list[str]` |
+| `io.BoundingBoxes` | `list[BoundingBoxWithMetadata]` |
+| `io.VideoEdit` | `VideoEditDict` with optional `trim` and `crop` |
+| `io.ResolutionPreview` | `dict` |
 
 
 ## Basic Examples
@@ -256,12 +301,10 @@ the exact fields and types you must construct when returning an output of that t
 ```
 
 #### `io.Video`
-Python type is `VideoInput` (imported from `comfy_api.input`). Construct it directly.
-```python
-from comfy_api.latest.io import VideoInput
-# Constructor (check actual fields in _io.py):
-vid = VideoInput(frames=torch.Tensor, frame_rate=30.0, duration=None)
-```
+Python type is `VideoInput` from `comfy_api.input`. Treat it as a video interface, not as
+a guessed tensor constructor. Use a concrete video object supplied by ComfyUI or inspect
+the installed `comfy_api.input` implementations and native video nodes before constructing
+one. Do not invent `frames`, `frame_rate` or `duration` constructor arguments.
 
 #### `io.SVG`
 Python type is `_SVG` (internal class). Typically you pass a string of valid SVG markup.
@@ -373,7 +416,9 @@ Hex color string, e.g., `"#FF5733"`.
 `list[int]` – a list of bin counts.
 
 #### `io.BBOX` / `io.SEGS` / `io.Point` / `io.FaceAnalysis`
-Deprecated or custom; use only if legacy nodes require them. Avoid in new code.
+Opaque legacy integration types whose current `Type` is `Any`. The local `_io.py` does not
+mark all of them as formally deprecated, but new nodes should avoid them unless a concrete
+compatibility requirement exists.
 
 ---
 
@@ -540,7 +585,7 @@ Same parameters as above.
 | `extra_dict` | `dict` |  |
 | `advanced` | `bool` |  |
 
-> **Note on `MatchType.Output`:** The `template` argument is the **only required** parameter (it must be passed positionally first). The `id` and `display_name` arguments are optional and auto-generated if omitted.
+> **Note on `MatchType.Output`:** `template` is required and may be passed positionally or as `template=...`; `id`, `display_name`, `tooltip` and `is_output_list` follow the normal output contract.
 
 #### `io.Autogrow.Input`
 | Parameter | Type | Description |
@@ -591,7 +636,7 @@ Output classes (`io.Image.Output`, `io.String.Output`, …) accept:
 | `tooltip` | `str` |  |
 | `is_output_list` | `bool` | If `True`, output is a list of this type |
 
-> For `io.MatchType.Output`, an additional `template` argument (a `MatchType.Template`) is **required** as the first positional argument.
+> For `io.MatchType.Output`, `template` is required and may be passed by keyword.
 > For `io.Combo.Output`, you can pass `options` list.
 
 ---
@@ -647,10 +692,11 @@ def execute(cls, **kwargs) -> NodeOutput:
 return NodeOutput(result1, result2, ui=some_ui_object_or_dict) 
 # Note: Prefer using `comfy_api.latest.ui` objects (like ui.PreviewImage) instead of raw dicts.
 
-# block execution gracefully with a UI error message
+# block downstream execution with a message
 return NodeOutput(block_execution="Invalid input data")
-# Note: Raising an Exception also works and halts execution, but block_execution 
-# displays the message cleanly in the node UI without triggering an error sound/log.
+# Raising an exception is the normal choice for an invalid node execution.
+# For general execution blocking and propagation semantics, see the official
+# lazy-evaluation documentation and ExecutionBlocker.
 
 # expand node (if enable_expand=True)
 return NodeOutput(expand={"new_node_id": "..."})
@@ -733,7 +779,7 @@ class MyExtension(ComfyExtension):
 - Do **not** define `RETURN_TYPES` or `INPUT_TYPES` – they are generated from `Schema`.
 - All inputs must be instances of `io.Input` (or its subclasses).
 - For `INPUT_IS_LIST = True`, use the flag `is_input_list=True` in `Schema`.
-- Lazy evaluation is handled by `check_lazy_status`, not by a separate flag.
+- Lazy evaluation requires both `lazy=True` on each deferred input and `check_lazy_status` on the node.
 - **Use `id` (not `name`)** for input identifiers to match the V3 API.
 
 ---

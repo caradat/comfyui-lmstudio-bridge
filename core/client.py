@@ -6,7 +6,7 @@ This module is the Single Source of Truth for all HTTP communication with
 LM Studio. It owns two levels of caching:
 
 1. Thread-local cache (fetch_models_list):
-   - Stores raw JSON responses from GET /api/v0/models
+   - Stores raw JSON responses from GET /api/v1/models
    - Scoped to individual threads (threading.local)
    - TTL: 60 seconds
    - Purpose: Prevent redundant network calls within a single execution cycle
@@ -47,9 +47,15 @@ from typing import Any
 import requests
 
 from .config import (
+    CHAT_RESPONSE_LIMIT_BYTES,
     CONNECT_TIMEOUT_SECONDS,
+    ERROR_RESPONSE_LIMIT_BYTES,
     LMSTUDIO_API_CHAT_ENDPOINT,
     MODELS_ENDPOINT,
+    MODELS_RESPONSE_LIMIT_BYTES,
+    SSE_EVENT_DATA_LIMIT_CHARS,
+    SSE_LINE_LIMIT_CHARS,
+    get_transport_scheme,
 )
 from .types import _filter_http_payload
 
@@ -74,6 +80,61 @@ _thread_local = threading.local()
 # questions throughout the entire application.
 _model_loaded_cache: dict[tuple[str, int, str], tuple[bool, float]] = {}
 _MODEL_LOADED_CACHE_TTL = 60  # seconds — matches fetch_models_list TTL
+
+
+def build_base_url(host: str, port: int) -> str:
+    """Build an HTTP(S) base URL, including brackets required for IPv6 literals."""
+    url_host = f"[{host}]" if ":" in host and not host.startswith("[") else host
+    return f"{get_transport_scheme()}://{url_host}:{port}"
+
+
+def raise_for_http_error(response: requests.Response) -> None:
+    if 300 <= response.status_code < 400:
+        raise requests.exceptions.RequestException(
+            f"LM Studio redirect refused (HTTP {response.status_code})"
+        )
+    response.raise_for_status()
+
+
+class ResponseSizeLimitError(requests.exceptions.RequestException):
+    """Raised when an LM Studio response exceeds its configured size limit."""
+
+
+def _read_response_body(response: requests.Response, limit: int) -> bytes:
+    cached = getattr(response, "_lmstudio_bounded_body", None)
+    if cached is not None:
+        return cached
+
+    content_length = response.headers.get("Content-Length")
+    if content_length:
+        try:
+            declared_size = int(content_length)
+        except ValueError:
+            declared_size = 0
+        if declared_size > limit:
+            response.close()
+            raise ResponseSizeLimitError(
+                f"LM Studio response exceeded the {limit}-byte limit"
+            )
+
+    body = bytearray()
+    for chunk in response.iter_content(chunk_size=64 * 1024):
+        if not chunk:
+            continue
+        if len(body) + len(chunk) > limit:
+            response.close()
+            raise ResponseSizeLimitError(
+                f"LM Studio response exceeded the {limit}-byte limit"
+            )
+        body.extend(chunk)
+
+    result = bytes(body)
+    response._lmstudio_bounded_body = result
+    return result
+
+
+def _parse_json_response(response: requests.Response, limit: int):
+    return json.loads(_read_response_body(response, limit))
 
 
 def get_session() -> requests.Session:
@@ -244,13 +305,11 @@ def fetch_models_list(
             and current_time - cache["last_fetch_time"][cache_key] < 60
         ):
             if debug:
-                print(
-                    f"[LM Studio Client] Using cached models list for {host}:{port}"
-                )
+                print(f"[LM Studio Client] Using cached models list for {host}:{port}")
             return cache["models"][cache_key], None
 
     # Perform the HTTP request
-    base_url = f"http://{host}:{port}"
+    base_url = build_base_url(host, port)
     url = base_url + MODELS_ENDPOINT
     headers = {}
     if api_token:
@@ -259,10 +318,18 @@ def fetch_models_list(
     try:
         if debug:
             print(f"[LM Studio Client] Fetching models list from {url}")
-        resp = get_session().get(url, headers=headers, timeout=(5, 5))
-        resp.raise_for_status()
-        data = resp.json()
-        models = data.get("models", [])
+        resp = get_session().get(
+            url,
+            headers=headers,
+            timeout=(5, 5),
+            stream=True,
+            allow_redirects=False,
+        )
+        raise_for_http_error(resp)
+        data = _parse_json_response(resp, MODELS_RESPONSE_LIMIT_BYTES)
+        if not isinstance(data, dict) or not isinstance(data.get("models"), list):
+            return None, "Error: LM Studio returned an invalid model list response."
+        models = data["models"]
 
         # Cache the successful response (only if not bypassing)
         if not bypass_cache:
@@ -282,6 +349,8 @@ def fetch_models_list(
             None,
             "Error: The LM Studio server did not respond to the model list request within 5 seconds.",
         )
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return None, "Error: LM Studio returned invalid JSON for the model list."
     except requests.exceptions.RequestException as e:
         return None, f"Error when requesting the model list: {str(e)}"
 
@@ -297,8 +366,8 @@ def send_chat_request(
 ) -> tuple[dict | None, str | None, int]:
     """Send a non-streaming chat request to the LM Studio API.
 
-    This is the default mode for most nodes (e.g. bridge.py). It sends
-    ``stream: false`` and waits for the complete response.
+    This is the default mode for most nodes (e.g. bridge.py). It relies on the native
+    non-streaming default and waits for the complete response.
 
     Args:
         host: The server host.
@@ -307,17 +376,19 @@ def send_chat_request(
         headers: The request headers dict.
         timeout_seconds: Request timeout in seconds.
         debug: Whether to print debug messages.
-        max_retries: Maximum number of retry attempts for 400 errors.
+        max_retries: Maximum number of retry attempts for model-loading-related 400 errors.
 
     Returns:
         A tuple of (data dict or None, error_message or None, status_code int).
     """
-    url = f"http://{host}:{port}" + LMSTUDIO_API_CHAT_ENDPOINT
+    url = build_base_url(host, port) + LMSTUDIO_API_CHAT_ENDPOINT
 
     if debug:
         print(f"[LM Studio Client] Sending request to {url}")
 
-    return _send_non_streaming_chat(url, payload, headers, timeout_seconds, debug, max_retries)
+    return _send_non_streaming_chat(
+        url, payload, headers, timeout_seconds, debug, max_retries
+    )
 
 
 def send_chat_request_streamed(
@@ -344,27 +415,86 @@ def send_chat_request_streamed(
         headers: The request headers dict.
         timeout_seconds: Request timeout in seconds.
         debug: Whether to print debug messages.
-        max_retries: Maximum number of retry attempts for 400 errors.
+        max_retries: Maximum number of retry attempts for model-loading-related 400 errors.
         progress_callback: Optional callable(progress: float, status: str).
         start_progress: Minimum progress clamp for SSE events.
 
     Returns:
         A tuple of (data dict or None, error_message or None, status_code int).
     """
-    url = f"http://{host}:{port}" + LMSTUDIO_API_CHAT_ENDPOINT
+    url = build_base_url(host, port) + LMSTUDIO_API_CHAT_ENDPOINT
 
     if debug:
         print(f"[LM Studio Client] Sending streaming request to {url}")
 
     return _send_sse_chat(
-        url, payload, headers, timeout_seconds, debug, max_retries,
-        progress_callback, start_progress,
+        url,
+        payload,
+        headers,
+        timeout_seconds,
+        debug,
+        max_retries,
+        progress_callback,
+        start_progress,
     )
 
 
 # ============================================================================
 # Internal chat helpers
 # ============================================================================
+
+
+def _response_error_detail(response: requests.Response) -> str:
+    """Extract a bounded, useful error message from an LM Studio response."""
+    try:
+        body = _read_response_body(response, ERROR_RESPONSE_LIMIT_BYTES)
+    except ResponseSizeLimitError as error:
+        return str(error)
+    try:
+        data = json.loads(body)
+    except (ValueError, TypeError):
+        data = None
+
+    if isinstance(data, dict):
+        error = data.get("error", data)
+        if isinstance(error, dict):
+            message = error.get("message") or data.get("message") or ""
+            code = error.get("code")
+            param = error.get("param")
+            details = [str(message)] if message else []
+            if code and str(code) not in str(message):
+                details.append(f"code={code}")
+            if param:
+                details.append(f"param={param}")
+            if details:
+                return "; ".join(details)[:500]
+        elif error:
+            return str(error)[:500]
+
+    return body.decode("utf-8", errors="replace").strip()[:500]
+
+
+def _is_retryable_model_error(response: requests.Response) -> bool:
+    detail = _response_error_detail(response).lower()
+    markers = (
+        "initializ",
+        "initialis",
+        "currently loading",
+        "model load",
+        "not loaded",
+    )
+    return any(marker in detail for marker in markers)
+
+
+def _http_error_message(response: requests.Response) -> str:
+    status = response.status_code
+    detail = _response_error_detail(response)
+    message = f"Error: Request to LM Studio server failed: {status}."
+    if detail:
+        return f"{message} {detail}"
+    if status == 400:
+        return f"{message} The model may not be loaded in LM Studio."
+    return message
 
 
 def _send_sse_chat(
@@ -385,7 +515,7 @@ def _send_sse_chat(
         headers: The request headers dict.
         timeout_seconds: Request timeout in seconds.
         debug: Whether to print debug messages.
-        max_retries: Maximum number of retry attempts for 400 errors.
+        max_retries: Maximum number of retry attempts for model-loading-related 400 errors.
         progress_callback: Callable(progress: float, status: str).
         start_progress: Minimum progress clamp for SSE events.
 
@@ -406,19 +536,40 @@ def _send_sse_chat(
                 headers=headers,
                 timeout=(CONNECT_TIMEOUT_SECONDS, timeout_seconds),
                 stream=True,
+                allow_redirects=False,
             )
 
             if debug:
                 print(f"[LM Studio Client] SSE response status: {response.status_code}")
 
-            if response.status_code == 400 and attempt < max_retries:
+            if 300 <= response.status_code < 400:
+                status_code = response.status_code
+                response.close()
+                return (
+                    None,
+                    f"Error: LM Studio redirect refused (HTTP {status_code})",
+                    status_code,
+                )
+
+            if (
+                response.status_code == 400
+                and attempt < max_retries
+                and _is_retryable_model_error(response)
+            ):
                 if debug:
                     print(
                         f"[LM Studio Client] 400 Bad Request (attempt {attempt + 1}/{max_retries + 1}), "
                         "retrying in 1s..."
                     )
+                response.close()
                 time.sleep(1.0)
                 continue
+
+            if response.status_code >= 400:
+                message = _http_error_message(response)
+                status_code = response.status_code
+                response.close()
+                return None, message, status_code
 
             # Parse SSE stream and build the final response
             return _build_response_from_sse(response, progress_callback, start_progress)
@@ -445,7 +596,11 @@ def _send_sse_chat(
             return None, f"LM Studio Bridge Error: {str(e)}", 0
 
     # All retries exhausted — return error from last response status
-    return None, "Error: Request to LM Studio server failed: 400 Bad Request. The model may not be loaded in LM Studio.", 400
+    return (
+        None,
+        "Error: Request to LM Studio server failed: 400 Bad Request. The model may not be loaded in LM Studio.",
+        400,
+    )
 
 
 # SSE progress mapping (used by _accumulate_sse_stream when streaming is re-enabled)
@@ -463,23 +618,27 @@ _SSE_PROGRESS_MAP: dict[str, float] = {
     "message.start": 0.6,
     "message.delta": 0.65,
     "message.end": 0.9,
-    "chat.end": 1.0,
 }
 
 
-def _extract_sse_progress_from_event(event_type: str) -> float | None:
-    """Return the nominal progress value for an SSE event type.
-
-    Returns ``None`` for events that do not carry a named progress level
-    (e.g. data-only events like prompt_processing.progress).
-
-    Args:
-        event_type: The SSE event type string.
-
-    Returns:
-        Nominal progress value in [0, 1], or ``None`` if not applicable.
-    """
-    return _SSE_PROGRESS_MAP.get(event_type)
+def _extract_sse_progress_from_event(
+    event_type: str, event_data: dict | None = None
+) -> float | None:
+    """Return nominal or event-provided progress, excluding terminal completion."""
+    if event_type not in ("model_load.progress", "prompt_processing.progress"):
+        return _SSE_PROGRESS_MAP.get(event_type)
+    if not isinstance(event_data, dict):
+        return None
+    event_progress = event_data.get("progress")
+    if (
+        isinstance(event_progress, bool)
+        or not isinstance(event_progress, (int, float))
+        or not 0.0 <= event_progress <= 1.0
+    ):
+        return None
+    if event_type == "model_load.progress":
+        return 0.1 + 0.2 * event_progress
+    return 0.3 + 0.1 * event_progress
 
 
 def _accumulate_sse_stream(
@@ -505,6 +664,8 @@ def _accumulate_sse_stream(
         accumulated_reasoning, status_code, chat_end_received).
     """
     current_event = ""
+    last_progress = min(max(start_progress, 0.0), 0.99)
+    total_event_data_chars = 0
     # Shared mutable state passed to _handle_sse_event
     state: dict = {
         "final_data": None,
@@ -515,6 +676,10 @@ def _accumulate_sse_stream(
     }
 
     for line in response.iter_lines(decode_unicode=True):
+        if len(line) > SSE_LINE_LIMIT_CHARS:
+            raise ResponseSizeLimitError(
+                f"LM Studio SSE line exceeded the {SSE_LINE_LIMIT_CHARS}-character limit"
+            )
         if not line:
             continue
 
@@ -524,6 +689,12 @@ def _accumulate_sse_stream(
 
         if line.startswith("data:"):
             data_str = line[5:].lstrip()
+            total_event_data_chars += len(data_str)
+            if total_event_data_chars > SSE_EVENT_DATA_LIMIT_CHARS:
+                raise ResponseSizeLimitError(
+                    "LM Studio SSE event data exceeded the "
+                    f"{SSE_EVENT_DATA_LIMIT_CHARS}-character limit"
+                )
             event_type = current_event
             current_event = ""
 
@@ -535,19 +706,21 @@ def _accumulate_sse_stream(
                 except json.JSONDecodeError:
                     pass
 
+            # Dispatch primarily by the SSE event line, with payload type as fallback.
+            if not event_type and isinstance(event_data, dict):
+                event_type = event_data.get("type", "")
+
             # Dispatch to handler
             should_continue, last_status = _handle_sse_event(
                 event_type, event_data, state
             )
 
-            # Clamp and report progress (only for events with a named level)
-            progress = _extract_sse_progress_from_event(event_type)
-            if progress is not None and progress_callback is not None:
-                # Clamp against start_progress to prevent backward jumps
-                # after preloading has already advanced the progress bar
-                clamped_progress = max(progress, start_progress)
-                clamped_progress = min(clamped_progress, 1.0)
-                progress_callback(clamped_progress, last_status)
+            # Keep progress monotonic and below 1.0 until the final result is resolved.
+            progress = _extract_sse_progress_from_event(event_type, event_data)
+            if progress is not None:
+                last_progress = min(max(progress, last_progress), 0.99)
+                if progress_callback is not None:
+                    progress_callback(last_progress, last_status)
 
             if not should_continue:
                 break
@@ -590,12 +763,32 @@ def _handle_sse_event(
         if event_type == "model_load.start":
             return True, "Loading model..."
         if event_type == "model_load.progress" and event_data:
-            return True, event_data.get("status", "Loading...")
+            event_progress = event_data.get("progress")
+            if (
+                isinstance(event_progress, (int, float))
+                and not isinstance(event_progress, bool)
+                and 0.0 <= event_progress <= 1.0
+            ):
+                return True, f"Loading model... {round(event_progress * 100)}%"
+            return True, "Loading model..."
         return True, "Model loaded, processing prompt..."
 
     # ---- prompt_processing events ----
-    if event_type in ("prompt_processing.start", "prompt_processing.progress", "prompt_processing.end"):
+    if event_type in (
+        "prompt_processing.start",
+        "prompt_processing.progress",
+        "prompt_processing.end",
+    ):
         if event_type == "prompt_processing.start":
+            return True, "Processing prompt..."
+        if event_type == "prompt_processing.progress" and event_data:
+            event_progress = event_data.get("progress")
+            if (
+                isinstance(event_progress, (int, float))
+                and not isinstance(event_progress, bool)
+                and 0.0 <= event_progress <= 1.0
+            ):
+                return True, f"Processing prompt... {round(event_progress * 100)}%"
             return True, "Processing prompt..."
         return True, "Generating..."
 
@@ -611,7 +804,12 @@ def _handle_sse_event(
         return True, "Generating message..."
 
     # ---- tool_call events ----
-    if event_type in ("tool_call.start", "tool_call.arguments", "tool_call.success", "tool_call.failure"):
+    if event_type in (
+        "tool_call.start",
+        "tool_call.arguments",
+        "tool_call.success",
+        "tool_call.failure",
+    ):
         return True, event_type.replace("_", " ")
 
     # ---- message events ----
@@ -692,21 +890,29 @@ def _build_response_from_sse(
     # Return the final aggregated response from chat.end
     if final_data:
         # If chat.end lacks 'output' field, enrich it with accumulated content
-        if "output" not in final_data and (accumulated_message or accumulated_reasoning):
+        if "output" not in final_data and (
+            accumulated_message or accumulated_reasoning
+        ):
             output_items = []
             if accumulated_reasoning:
-                output_items.append({
-                    "type": "reasoning",
-                    "content": accumulated_reasoning,
-                })
+                output_items.append(
+                    {
+                        "type": "reasoning",
+                        "content": accumulated_reasoning,
+                    }
+                )
             if accumulated_message:
-                output_items.append({
-                    "type": "message",
-                    "content": accumulated_message,
-                })
+                output_items.append(
+                    {
+                        "type": "message",
+                        "content": accumulated_message,
+                    }
+                )
             if output_items:
                 final_data["output"] = output_items
                 final_data["response_id"] = final_data.get("response_id", "")
+        if progress_callback is not None:
+            progress_callback(1.0, "Complete")
         return final_data, None, status_code
 
     # If no final_data but we have accumulated content, build a minimal response
@@ -716,15 +922,21 @@ def _build_response_from_sse(
             "response_id": "",
         }
         if accumulated_reasoning:
-            fallback_data["output"].append({
-                "type": "reasoning",
-                "content": accumulated_reasoning,
-            })
+            fallback_data["output"].append(
+                {
+                    "type": "reasoning",
+                    "content": accumulated_reasoning,
+                }
+            )
         if accumulated_message:
-            fallback_data["output"].append({
-                "type": "message",
-                "content": accumulated_message,
-            })
+            fallback_data["output"].append(
+                {
+                    "type": "message",
+                    "content": accumulated_message,
+                }
+            )
+        if progress_callback is not None:
+            progress_callback(1.0, "Complete")
         return fallback_data, None, status_code
 
     return None, "Error: No response received from server", 0
@@ -749,7 +961,7 @@ def _send_non_streaming_chat(
         headers: The request headers dict.
         timeout_seconds: Request timeout in seconds.
         debug: Whether to print debug messages.
-        max_retries: Maximum number of retry attempts for 400 errors.
+        max_retries: Maximum number of retry attempts for model-loading-related 400 errors.
 
     Returns:
         A tuple of (data dict or None, error_message or None, status_code int).
@@ -762,22 +974,33 @@ def _send_non_streaming_chat(
                 json=payload,
                 headers=headers,
                 timeout=(CONNECT_TIMEOUT_SECONDS, timeout_seconds),
+                stream=True,
+                allow_redirects=False,
             )
 
             if debug:
                 print(f"[LM Studio Client] Response status: {response.status_code}")
 
-            if response.status_code == 400 and attempt < max_retries:
+            if (
+                response.status_code == 400
+                and attempt < max_retries
+                and _is_retryable_model_error(response)
+            ):
                 if debug:
                     print(
                         f"[LM Studio Client] 400 Bad Request (attempt {attempt + 1}/{max_retries + 1}), "
                         "retrying in 1s..."
                     )
+                response.close()
                 time.sleep(1.0)
                 continue
 
-            response.raise_for_status()
-            return response.json(), None, response.status_code
+            raise_for_http_error(response)
+            return (
+                _parse_json_response(response, CHAT_RESPONSE_LIMIT_BYTES),
+                None,
+                response.status_code,
+            )
 
         except requests.exceptions.ConnectionError:
             return (
@@ -795,22 +1018,9 @@ def _send_non_streaming_chat(
             )
 
         except requests.exceptions.HTTPError as e:
-            if (
-                e.response is not None
-                and e.response.status_code == 400
-                and attempt == max_retries
-            ):
-                return (
-                    None,
-                    "Error: Request to LM Studio server failed: 400 Bad Request. "
-                    "The model may not be loaded in LM Studio.",
-                    400,
-                )
-            return (
-                None,
-                f"Error: Request to LM Studio server failed: {str(e)}",
-                e.response.status_code if e.response else 0,
-            )
+            if e.response is not None:
+                return None, _http_error_message(e.response), e.response.status_code
+            return None, f"Error: Request to LM Studio server failed: {str(e)}", 0
 
         except requests.exceptions.RequestException as e:
             return None, f"Error: Request to LM Studio server failed: {str(e)}", 0
@@ -844,7 +1054,7 @@ def load_model_with_progress(
     """
     from .config import MODELS_LOAD_ENDPOINT
 
-    url = f"http://{host}:{port}" + MODELS_LOAD_ENDPOINT
+    url = build_base_url(host, port) + MODELS_LOAD_ENDPOINT
     payload = {"model": model_key, "echo_load_config": True}
     payload.update(_filter_http_payload(load_params))
     headers = {"Content-Type": "application/json"}
@@ -853,12 +1063,25 @@ def load_model_with_progress(
 
     try:
         response = get_session().post(
-            url, json=payload, headers=headers, timeout=(CONNECT_TIMEOUT_SECONDS, timeout)
+            url,
+            json=payload,
+            headers=headers,
+            timeout=(CONNECT_TIMEOUT_SECONDS, timeout),
+            stream=True,
+            allow_redirects=False,
         )
+
+        if 300 <= response.status_code < 400:
+            return (
+                0.0,
+                f"Load failed: LM Studio redirect refused (HTTP {response.status_code})",
+                False,
+                None,
+            )
 
         if response.status_code in (200, 409):
             try:
-                resp_data = response.json()
+                resp_data = _parse_json_response(response, MODELS_RESPONSE_LIMIT_BYTES)
             except json.JSONDecodeError:
                 resp_data = None
             if debug:
@@ -878,7 +1101,7 @@ def load_model_with_progress(
                     print("  (resp_data is None — JSON parse failed)")
             return 0.4, "Loading model...", True, resp_data
 
-        error_text = response.text.strip()[:200] if response.text else "Unknown error"
+        error_text = _response_error_detail(response)[:200] or "Unknown error"
         if debug:
             print(f"[LM Studio Client] Load request failed: {error_text}")
         return 0.0, f"Load failed: {error_text}", False, None
@@ -886,7 +1109,12 @@ def load_model_with_progress(
     except requests.exceptions.ConnectionError:
         return 0.0, "Error: Cannot connect to LM Studio server.", False, None
     except requests.exceptions.Timeout:
-        return 0.0, f"Error: Model loading timed out after {timeout} seconds.", False, None
+        return (
+            0.0,
+            f"Error: Model loading timed out after {timeout} seconds.",
+            False,
+            None,
+        )
     except requests.exceptions.RequestException as e:
         return 0.0, f"Error during model loading: {str(e)}", False, None
     except Exception as e:

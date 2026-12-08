@@ -27,7 +27,9 @@ def is_valid_host(host: str) -> bool:
     """
     if host in ALLOWED_HOSTS:
         return True
-    return bool(_PRIVATE_IP_PATTERN.match(host))
+    if not _PRIVATE_IP_PATTERN.match(host):
+        return False
+    return all(int(octet) <= 255 for octet in host.split("."))
 
 
 def validate_common_inputs(

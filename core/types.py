@@ -79,4 +79,3 @@ def _filter_http_payload(d: dict) -> dict:
         is not ``None``.
     """
     return {k: v for k, v in d.items() if v is not None}
-

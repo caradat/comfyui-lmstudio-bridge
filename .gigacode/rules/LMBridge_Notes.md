@@ -20,17 +20,24 @@ protocol details are in `rule:LMSTUDIO-API` and `skill:lmstudio-api`.
 - Bridge's `load_config` is a passthrough. The Load Model node applies explicit load
   parameters.
 - Minimize model-list requests by passing `models_list` through the call chain. Fresh-state
-  polling/retries must not reuse the 60-second response cache.
+  polling/retries and unload lifecycle snapshots must not reuse the 60-second response cache.
 - `store` is a user boolean defaulting to `False`. `previous_response` is an LMS_RESPONSE
   dictionary, and only a `resp_...` id is sent as `previous_response_id`.
 
 ## Safety and user experience
 
-- Only localhost and private IP node hosts are allowed. Model keys may include letters,
-  digits, `_`, `-`, `.`, `@` and `/`.
-- Send bearer tokens when configured, but never print tokens or full base64 image bodies.
+- Only localhost and private IP node hosts are allowed. Every network node validates before
+  transport; `core/client.build_base_url` handles IPv6 brackets. Model keys may include
+  letters, digits, `_`, `-`, `.`, `@` and `/`.
+- Unload keep-model behavior requires a full Load Config shape; arbitrary dictionaries with
+  `model_key` are passthrough data. A missing saved selector key is preserved and reported.
+- Send bearer tokens when configured, but never print tokens or image data URLs. Empty
+  widget tokens may use server-side `LMSTUDIO_API_TOKEN`; `LMSTUDIO_SCHEME=https` enables
+  TLS through the shared URL builder. Refuse all HTTP redirects and preserve response limits.
 - Critical errors use English messages and `ui.PreviewText`; capability-query failures are
   non-critical. Every return path must match the node's declared output count.
+- The PromptServer model-fetch route accepts only an `application/json` object and applies
+  the same host policy as execution nodes. Malformed and non-object bodies are client errors.
 - Process every image as an optimized PNG data URL, resizing the longest side and removing
   fully opaque alpha. Reject known non-vision models when images are present.
 - Update rules and skills in the same change as behavior. Keep `.gigacode/` and `.agents/`

@@ -64,6 +64,16 @@ Cloning into `custom_nodes` is how ComfyUI loads the extension. `pip install -e 
 3. Open the Developer tab and start the server. The examples use port `1234`.
 4. If authentication is enabled, create a token in Server Settings → Manage Tokens and pass it to the node's `api_token` input.
 
+To keep a token out of workflow JSON, leave every `api_token` widget empty and set
+`LMSTUDIO_API_TOKEN` in the environment of the ComfyUI process before startup. An explicit
+widget token takes precedence; otherwise all execution nodes and the model-fetch endpoint
+use the environment fallback. The extension does not load `.env` files automatically.
+
+For a TLS reverse proxy on an allowed host, set `LMSTUDIO_SCHEME=https` in that same process
+environment. The default is `http`. Certificate verification remains enabled; use the
+standard `REQUESTS_CA_BUNDLE` environment variable when a custom CA bundle is required.
+Scheme and environment token apply process-wide, not per node.
+
 The extension uses the native `/api/v1/*` API, not an OpenAI-compatible request body.
 
 ## LM Studio Bridge node
@@ -138,11 +148,11 @@ Resolves the model using this priority:
 2. `inference_config.model_key`;
 3. the shared auto-detection hierarchy.
 
-It explicitly loads the model when needed, passes both configs downstream, and reports the resolved key and status. The load endpoint does not provide SSE progress; readiness is confirmed with fresh model-list polling.
+It explicitly loads the model when needed, passes both configs downstream, and reports the resolved key and status. The load endpoint does not provide SSE progress; readiness is confirmed with fresh model-list polling. An accepted but unconfirmed load produces a warning rather than a success message.
 
 ### LM Studio Unload Models
 
-Unloads loaded instances by instance ID. It can pass any data through and optionally keep the model identified by an incoming load config. A configurable post-unload delay allows memory to settle.
+Unloads loaded instances by instance ID using fresh model snapshots. It can pass any data through and optionally keep the model identified by a complete incoming load config. Arbitrary dictionaries that merely contain `model_key` are treated as passthrough data. A configurable post-unload delay allows memory to settle.
 
 ### Split Load Config
 
@@ -150,7 +160,7 @@ Exposes the load-config fields as individual outputs.
 
 ## Model Selector
 
-**LM Studio Model Selector** displays available models in a custom dropdown. The refresh action calls the extension's PromptServer endpoint, and the selected key is synchronized back to the serialized Python `model_key` widget.
+**LM Studio Model Selector** displays available models in a custom dropdown. The refresh action calls the extension's PromptServer endpoint, and the selected key is synchronized back to the serialized Python `model_key` widget. New requests cancel stale refreshes. If a saved model is absent from the server, its key is preserved and reported instead of being silently replaced with the first catalog model.
 
 Model loading is handled by Load Model or Bridge, not by the selector itself.
 
@@ -192,16 +202,19 @@ Every image in a batch is processed. If capabilities are available and `vision` 
 - Raw model-list responses use a thread-local 60-second cache keyed by host, port, and token.
 - Loaded-status state is shared separately to avoid conflicting cache layers.
 - State-changing operations invalidate relevant caches.
-- Load confirmation and auto-detection retries deliberately bypass stale cached responses.
-- Chat requests retry HTTP 400 up to two times because a model may still be initializing.
+- Load confirmation, auto-detection retries, and unload lifecycle reads deliberately bypass stale cached responses.
+- Chat requests retry only model-loading-related HTTP 400 responses up to two times. Validation errors preserve bounded server message/code/param details and are not blindly retried.
 - The active Bridge path is non-streaming. Internal SSE helpers are not a separate user-facing generation mode.
 
 ## Security
 
-- Node hosts and the model-fetch endpoint allow only localhost and private IPv4 addresses.
+- Every network-capable execution node and the model-fetch endpoint allow only localhost and private IP addresses. IPv4 octets are range-checked, and IPv6 loopback URLs use the required bracket notation.
+- HTTP redirects are refused in every transport path. Model-list, chat, load and error responses have bounded sizes; SSE lines and aggregate event data are also capped.
+- The model-fetch endpoint requires an `application/json` object body and rejects malformed/non-object JSON with client errors.
 - Model keys are restricted to letters, digits, `_`, `-`, `.`, `@`, and `/`.
-- Bearer tokens are sent when configured but are not included in debug logs.
-- API tokens can be stored in workflow widget values. Do not commit workflows containing real tokens.
+- Bearer tokens are sent when configured but are not included in debug logs. Image data URLs are fully redacted from debug payloads.
+- Prefer `LMSTUDIO_API_TOKEN` over widget tokens for real credentials. API tokens entered in widgets can be stored in workflow values and visible to other frontend extensions. Do not commit workflows containing real tokens.
+- Plain HTTP does not encrypt tokens, prompts or images. Use localhost/a trusted isolated network, or configure an HTTPS reverse proxy with `LMSTUDIO_SCHEME=https`.
 - Use authentication when LM Studio is reachable by other machines.
 
 ## Development
@@ -211,12 +224,18 @@ The repository-local `.venv` is for development checks only. ComfyUI does not au
 A typical isolated setup with `uv` is:
 
 ```bash
-uv venv --python 3.12 .venv
+uv venv --python 3.13 .venv
 uv pip install --python .venv/Scripts/python.exe -r requirements.txt ruff
 .venv/Scripts/python.exe -m ruff check __init__.py core nodes
 ```
 
 Use the same Python minor version as the ComfyUI runtime when practical. Do not install development tools into global Python or into the ComfyUI runtime solely for linting.
+
+Reusable environment and new-project bootstrap rules are documented in
+`.gigacode/skills/comfyui-ide/SKILL.md`; its compact routing rule is
+`.gigacode/rules/ComfyUI_IDE.md`.
+
+Reusable real-server, `/prompt`, mock-service, live read-only and browser verification recipes are documented in `.gigacode/skills/comfyui-verification/SKILL.md`, with its loader in `.agents/skills/comfyui-verification/SKILL.md`.
 
 For standalone access to a ComfyUI Desktop backend, point its runtime interpreter at the backend source with `PYTHONPATH`. Final verification still requires real ComfyUI startup and workflow execution.
 

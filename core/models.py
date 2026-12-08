@@ -57,7 +57,7 @@ from .client import (
 # LM Studio API response formats (GET /api/v1/models)
 # ============================================================================
 # Each item in the models list is a dict with these fields:
-#   - type:          "llm" | "embedding"
+#   - type:          "llm" | "embedding" | "decision"
 #   - publisher:     string (e.g. "google", "qwen")
 #   - key:           string (unique identifier, used in API calls)
 #   - display_name:  string (human-readable)
@@ -119,9 +119,7 @@ _last_loaded_model: dict[tuple[str, int], str | None] = {}
 _MODEL_LOAD_CACHE: dict[tuple[str, int, str], dict] = {}
 
 
-def get_model_metadata(
-    host: str, port: int, model_key: str
-) -> dict | None:
+def get_model_metadata(host: str, port: int, model_key: str) -> dict | None:
     """Return the cached load metadata for a model, or None.
 
     The metadata includes ``instance_id``, ``load_time_seconds``, and
@@ -213,7 +211,9 @@ def preload_model_with_progress(
                             _MODEL_LOAD_CACHE[(host, port, model_key)] = load_response
                             if debug:
                                 _instance_id = load_response.get("instance_id", "N/A")
-                                _load_time = load_response.get("load_time_seconds", "N/A")
+                                _load_time = load_response.get(
+                                    "load_time_seconds", "N/A"
+                                )
                                 _ctx_len = load_response.get("load_config", {}).get(
                                     "context_length", "N/A"
                                 )
@@ -247,7 +247,7 @@ def preload_model_with_progress(
             _MODEL_LOAD_CACHE[(host, port, model_key)] = load_response
         if progress_callback:
             progress_callback(0.5, "Model loading accepted, may still initialise")
-        return True, f"Model '{model_key}' load accepted (may still be initialising)."
+        return False, f"Model '{model_key}' load accepted (may still be initialising)."
 
     if progress_callback:
         progress_callback(0.0, load_status or "Model loading failed")
@@ -562,11 +562,11 @@ def get_model_capabilities(
 
     for model in models_list:
         if model.get("key") == model_key:
-            capabilities = model.get("capabilities", {})
-            reasoning_supported = "reasoning" in capabilities
+            capabilities = model.get("capabilities") or {}
+            has_reasoning = "reasoning" in capabilities
             if debug:
                 print(
-                    f"[LM Studio Models] Model {model_key} reasoning support: {reasoning_supported}"
+                    f"[LM Studio Models] Model {model_key} reasoning support: {has_reasoning}"
                 )
             return capabilities, None
 
@@ -574,6 +574,29 @@ def get_model_capabilities(
         None,
         f"Error: Model '{model_key}' not found in the list of available models.",
     )
+
+
+def format_bytes(size_bytes: int | float) -> str:
+    """Convert a byte count to a human-readable size."""
+    if size_bytes <= 0:
+        return "0 B"
+    for unit in ["B", "KB", "MB", "GB", "TB"]:
+        if abs(size_bytes) < 1024.0:
+            return f"{size_bytes:.1f} {unit}"
+        size_bytes /= 1024.0
+    return f"{size_bytes:.1f} PB"
+
+
+def reasoning_supported(capabilities: dict | None) -> bool:
+    """Return whether model capabilities advertise reasoning support."""
+    if not isinstance(capabilities, dict):
+        return False
+    reasoning = capabilities.get("reasoning")
+    if reasoning is None:
+        return False
+    if isinstance(reasoning, bool):
+        return reasoning
+    return True
 
 
 def get_all_loaded_instance_ids(models_list: list) -> list:

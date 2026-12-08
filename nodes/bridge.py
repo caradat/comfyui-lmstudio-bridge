@@ -1,6 +1,7 @@
 """LM Studio Bridge node — chat and generation."""
 
 import copy
+import threading
 import time
 
 import torch
@@ -8,7 +9,7 @@ from comfy_api.latest import io, ui
 from comfy_api.v0_0_2 import ComfyAPISync
 
 from ..core.client import fetch_models_list, send_chat_request
-from ..core.config import DEFAULT_HOST, DEFAULT_PORT
+from ..core.config import DEFAULT_HOST, DEFAULT_PORT, resolve_api_token
 from ..core.image import process_image
 from ..core.models import (
     ensure_model_loaded,
@@ -25,9 +26,17 @@ from ..core.types import (
 )
 from ..core.validation import validate_common_inputs
 
-# Global progress reporter for ComfyUI UI
+# Global progress reporter; mutable progress state is local to each execution thread.
 _api_sync = ComfyAPISync()
-_last_progress: dict = {"progress": 0.0}
+_progress_local = threading.local()
+
+
+def _get_progress_state() -> dict:
+    state = getattr(_progress_local, "state", None)
+    if state is None:
+        state = {"progress": 0.0, "status": ""}
+        _progress_local.state = state
+    return state
 
 
 def _progress_callback(progress: float, status: str) -> None:
@@ -41,11 +50,14 @@ def _progress_callback(progress: float, status: str) -> None:
         progress: Float between 0.0 and 1.0.
         status: Human-readable status message.
     """
-    prev = _last_progress["progress"]
-    if progress > prev + 0.005 or (progress <= prev + 0.005 and status != _last_progress.get("status", "")):
+    state = _get_progress_state()
+    prev = state["progress"]
+    if progress > prev + 0.005 or (
+        progress <= prev + 0.005 and status != state.get("status", "")
+    ):
         _api_sync.execution.set_progress(value=progress, max_value=1.0)
-        _last_progress["progress"] = progress
-        _last_progress["status"] = status
+        state["progress"] = progress
+        state["status"] = status
 
 
 class LMStudioBridgeNode(io.ComfyNode):
@@ -256,7 +268,14 @@ class LMStudioBridgeNode(io.ComfyNode):
 
     @classmethod
     def _normalize_inference_inputs(
-        cls, prompt, system_prompt, previous_response, host, api_token, inference_config, debug
+        cls,
+        prompt,
+        system_prompt,
+        previous_response,
+        host,
+        api_token,
+        inference_config,
+        debug,
     ):
         """Normalize all string inputs and resolve inference_config/model_key.
 
@@ -274,9 +293,7 @@ class LMStudioBridgeNode(io.ComfyNode):
                 response_id = str(response_id)
             response_id = response_id.strip()
         host = (host or DEFAULT_HOST).strip()
-        api_token = (
-            str(api_token).strip() if api_token and api_token is not False else ""
-        )
+        api_token = resolve_api_token(api_token)
 
         cfg = cls._resolve_inference_config(inference_config)
         model_key = (cfg.model_key or "").strip() if cfg is not None else ""
@@ -304,7 +321,14 @@ class LMStudioBridgeNode(io.ComfyNode):
 
     @classmethod
     def _handle_bypass_mode(
-        cls, images, load_config, inference_config, prompt, system_prompt, previous_response, debug
+        cls,
+        images,
+        load_config,
+        inference_config,
+        prompt,
+        system_prompt,
+        previous_response,
+        debug,
     ):
         """Return a bypass NodeOutput that passes inputs directly to outputs."""
         if debug:
@@ -333,7 +357,9 @@ class LMStudioBridgeNode(io.ComfyNode):
         )
 
     @classmethod
-    def _validate_network_inputs(cls, port, timeout_seconds, host, model_key) -> str | None:
+    def _validate_network_inputs(
+        cls, port, timeout_seconds, host, model_key
+    ) -> str | None:
         """Validate network inputs; return error string or None if OK."""
         result = validate_common_inputs(port, timeout_seconds, host, model_key)
         # validate_common_inputs returns True on success; convert to None
@@ -787,10 +813,9 @@ class LMStudioBridgeNode(io.ComfyNode):
                         )
                 elif isinstance(item, dict) and item.get("type") == "image":
                     data_url = item.get("data_url", "")
-                    if len(data_url) > 100:
-                        item["data_url"] = (
-                            data_url[:50] + "...[TRUNCATED]..." + data_url[-50:]
-                        )
+                    item["data_url"] = (
+                        f"<redacted image data URL; length={len(data_url)}>"
+                    )
         print(f"[LM Studio Bridge] Payload: {debug_payload}")
 
     @classmethod
@@ -930,8 +955,8 @@ class LMStudioBridgeNode(io.ComfyNode):
         max_image_dimension=2048,
         debug=False,
     ) -> io.NodeOutput:
-        # Reset progress tracking
-        _last_progress["progress"] = 0.0
+        # Reset progress tracking for this execution thread.
+        _progress_local.state = {"progress": 0.0, "status": ""}
 
         # Resolve configs
         load_cfg = cls._resolve_load_config(load_config)
@@ -955,7 +980,13 @@ class LMStudioBridgeNode(io.ComfyNode):
         # Phase 2: Bypass mode
         if bypass:
             return cls._handle_bypass_mode(
-                images, load_cfg, inf_cfg, prompt, system_prompt, previous_response, debug
+                images,
+                load_cfg,
+                inf_cfg,
+                prompt,
+                system_prompt,
+                previous_response,
+                debug,
             )
 
         # Phase 3: Input validation
@@ -1023,10 +1054,11 @@ class LMStudioBridgeNode(io.ComfyNode):
         # This also avoids reporting completion before the chat request starts.
         heartbeat_interval = 0.1
         heartbeat_count = 0
+        progress_state = _get_progress_state()
         while heartbeat_count < 5:
-            _last_progress["progress"] = min(_last_progress["progress"] + 0.05, 0.5)
+            progress_state["progress"] = min(progress_state["progress"] + 0.05, 0.5)
             _api_sync.execution.set_progress(
-                value=_last_progress["progress"], max_value=1.0
+                value=progress_state["progress"], max_value=1.0
             )
             time.sleep(heartbeat_interval)
             heartbeat_count += 1
@@ -1045,9 +1077,7 @@ class LMStudioBridgeNode(io.ComfyNode):
                     f"context_length={ctx_len}"
                 )
             else:
-                print(
-                    "[LM Studio Bridge] Model loaded (metadata not available)"
-                )
+                print("[LM Studio Bridge] Model loaded (metadata not available)")
 
         # Phase 10: Debug log of the request payload
         if debug:

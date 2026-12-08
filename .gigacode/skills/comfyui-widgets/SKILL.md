@@ -12,8 +12,17 @@ whenToUse: When changing web/model_selector.js, web/widgets/**, addDOMWidget, wi
 > This document focuses exclusively on **creating, managing, and synchronising UI widgets**
 > inside nodes.
 
-- Custom Widgets docs: https://docs.comfy.org/custom-nodes/js/javascript_widgets
-- Annotated Examples: https://docs.comfy.org/custom-nodes/js/javascript_examples
+> **Current baseline:** Reconciled with current official widget, serialization, connection
+> and canvas-pointer migrations on 2026-12-07. The installed frontend is 1.61.15; live UI
+> verification is still required for project-specific workarounds.
+
+- Widget system migration: https://docs.comfy.org/custom-nodes/js/widgets-migration
+- Serialization migration: https://docs.comfy.org/custom-nodes/js/serialization-callbacks-migration
+- Connection callback migration: https://docs.comfy.org/custom-nodes/js/connection-callbacks-migration
+- Canvas Pointer API: https://docs.comfy.org/custom-nodes/js/canvas-pointer-api
+- Node geometry migration: https://docs.comfy.org/custom-nodes/js/node-geometry-migration
+- Extension hooks: https://docs.comfy.org/custom-nodes/js/javascript_hooks
+- Annotated examples: https://docs.comfy.org/custom-nodes/js/javascript_examples
 
 ---
 
@@ -75,54 +84,69 @@ app.registerExtension({
 
 **When to use:** DOM widgets, simple per-node initialisation.
 
-### 2.2 Prototype patching: `beforeRegisterNodeDef` + `onNodeCreated` — for canvas widgets
+### 2.2 Canvas widgets and callback wiring — still use `nodeCreated`
 
-Despite the general deprecation of prototype hijacking in ComfyUI_Base.md,
-patching `nodeType.prototype.onNodeCreated` is the **standard LiteGraph pattern**
-and is safe. It is the only way to run code at node construction time with
-`this` bound to the node instance, which is required for `addWidget`,
-`addCustomWidget`, and callback wiring.
+The extension hook receives the live node, so `this` binding is not a reason to patch a
+prototype. Standard canvas widgets, custom widgets and callbacks can be initialized in the
+same per-instance hook:
 
 ```javascript
-import { app } from "../../scripts/app.js";
-
 app.registerExtension({
     name: "publisher.my_extension",
 
-    async beforeRegisterNodeDef(nodeType, nodeData) {
-        // For legacy nodes: nodeData.name is the Python class name
-        // For V3 API nodes (io.ComfyNode + define_schema): nodeData.name is the node_id
-        if (nodeData.name !== "MyNodeClass" && nodeData.name !== "my.custom.MyNode") return;
-
-        const onNodeCreated = nodeType.prototype.onNodeCreated;
-        nodeType.prototype.onNodeCreated = function () {
-            onNodeCreated?.apply(this, arguments);
-
-            // `this` is the node instance
-            // Add canvas widgets, set callbacks, wire events
-            const myWidget = this.widgets?.find(w => w.name === "my_combo");
-            if (myWidget) {
-                myWidget.callback = (value) => {
-                    console.log("Combo changed:", value);
-                };
-            }
-        };
+    async nodeCreated(node) {
+        if (node.comfyClass !== "MyNodeClass" && node.type !== "my.custom.MyNode") return;
+        const widget = node.widgets?.find(w => w.name === "my_combo");
+        if (widget) {
+            widget.callback = (value) => console.log("Selected:", value);
+        }
     },
 });
 ```
 
-**When to use:** Canvas widgets, `app.widgets.MULTI_BUTTON`, callback wiring,
-any case where you need `this` = node instance.
+Use `node.addWidget()` / `node.addCustomWidget()` rather than pushing unregistered objects.
+Widget names must be unique and stable; the frontend may suffix duplicate names.
 
-### 2.3 Choosing the right pattern
+### 2.3 Legacy `onNodeCreated` wrappers
+
+`nodeType.prototype.onNodeCreated` is a LiteGraph callback, unlike nonexistent `onCreated`.
+Prototype wrapping remains a legacy compatibility pattern, but ComfyUI deprecates prototype
+hijacking where extension hooks cover the use case. Retain it only after confirming a real
+initialization gap, preserve the previous callback and document why `nodeCreated` is not
+sufficient. Do not describe it as the only way to obtain the node instance.
+
+### 2.4 Choosing the right pattern
 
 | Scenario | Pattern |
 |---|---|
 | Add a DOM widget (HTML) to a node | Extension-level `nodeCreated` |
-| Add canvas buttons (`MULTI_BUTTON`, `BUTTON`) | Prototype `onNodeCreated` |
-| Wire `.callback` on existing Python-declared widgets | Prototype `onNodeCreated` |
-| Override `computeSize` | Prototype `onNodeCreated` |
-| Both DOM widget + canvas callbacks | Use **both** patterns in the same extension |
+| Add canvas buttons or custom canvas widgets | Extension-level `nodeCreated` plus `addCustomWidget` |
+| Wire `.callback` on existing Python-declared widgets | Extension-level `nodeCreated` |
+| Override per-node behavior | Prefer instance methods in `nodeCreated`; avoid global prototype changes |
+| A verified construction-time gap | Legacy `onNodeCreated` wrapper with prior-callback preservation |
+
+### 2.5 Refresh after saved workflow state is restored
+
+A creation-time fetch can finish before saved `widgets_values` have been applied. Store a
+refresh function on the node, then invoke it from `loadedGraphNode` so the post-configuration
+request sees the restored selection and cancels the creation-time request:
+
+```javascript
+app.registerExtension({
+    name: "publisher.my_extension",
+
+    loadedGraphNode(node) {
+        if (node.type === "my.custom.MyNode") {
+            node._refreshRemoteOptions?.();
+        }
+    },
+});
+```
+
+The refresh implementation should use `AbortController` and a generation counter, ignore
+stale success/error responses, preserve a missing saved key and close single-select popups
+after explicit selection. Do not substitute arbitrary timers for the lifecycle hook.
+Full browser scenarios are in `skill:comfyui-verification` §8.
 
 ---
 
@@ -145,7 +169,7 @@ const widget = node.addDOMWidget(name, type, element, options);
 
 ```javascript
 {
-    minHeight: 40,          // REQUIRED — without this the widget has 0 height and is invisible
+    minHeight: 40,          // Layout hint; choose for the widget content and renderer
     maxHeight: Infinity,    // Maximum height before scrolling
     getValue: () => value,  // Called on serialisation (workflow save)
     setValue: (v) => {},    // Called on deserialisation (workflow load)
@@ -157,7 +181,7 @@ const widget = node.addDOMWidget(name, type, element, options);
 
 ### 3.3 Critical rules
 
-1. **Always set `minHeight`.** Without it the widget has zero height and is invisible.
+1. **Set an appropriate layout height.** `minHeight` is a useful layout hint, but visibility also depends on content, renderer and node sizing; verify the real widget rather than assuming one option is sufficient.
 2. **Never add the element to `document.body`, `node.canvas`, or `app.canvas.canvas` manually.** `addDOMWidget` handles positioning.
 3. **Call inside `nodeCreated` hook**, not in `beforeRegisterNodeDef`.
 4. **After dynamic content changes**, resize the node:
@@ -201,7 +225,7 @@ async function initMyWidget(node) {
     const statusDiv = document.createElement("div");
     container.appendChild(statusDiv);
 
-    // Register with ComfyUI — minHeight is CRITICAL
+    // Register with an explicit layout height for this content
     const widget = node.addDOMWidget("my_widget", "custom", container, {
         minHeight: 80,
         getValue: () => widget._value || "",
@@ -234,8 +258,8 @@ function syncPythonWidget(node, widgetName, value) {
     const w = node.widgets?.find(w => w.name === widgetName);
     if (!w) return;
     // For io.Combo.Input: value must exist in options.values
-    if (Array.isArray(w.options?.values) && value && !w.options.values.includes(value)) {
-        w.options.values.push(value);
+    if (value) {
+        w.options.values = [...new Set([...(w.options?.values ?? []), value])];
     }
     w.value = value;
     node.setDirtyCanvas(true, true);
@@ -304,76 +328,68 @@ if (combo) {
     if (!combo.options.values.includes(combo.value)) {
         combo.value = combo.options.values[0] || "";
     }
-    triggerComboReactivity(combo);  // See §6.2
     this.setDirtyCanvas(true, true);
 }
 ```
+
+### 4.4 Pointer input for custom canvas widgets
+
+Use `widget.onPointerDown` and the current Canvas Pointer API for clicks, double-clicks and
+drags. Return `true` when the widget handles the press, assign only the needed pointer
+callbacks and remove a legacy `widget.mouse` handler when migrating. Do not reimplement
+click/double-click timing manually.
+
+Reference: https://docs.comfy.org/custom-nodes/js/canvas-pointer-api
 
 ---
 
 ## 5. Buttons
 
-### 5.1 `app.widgets.MULTI_BUTTON` — multiple buttons in a row (recommended)
+### 5.1 `app.widgets.MULTI_BUTTON` — optional version-checked helper
 
-This is a **native ComfyUI canvas widget**. It renders buttons directly on the
-canvas, supports enable/disable, confirm dialogs, and dynamic state.
+This frontend helper may be available in some versions. It is not a reason to patch a
+prototype: call it from `nodeCreated` when present, retain the returned widget and use
+`node.addCustomWidget(row)`. Guard the API and provide a standard button/DOM fallback when
+the feature matters.
 
 ```javascript
-// Inside nodeType.prototype.onNodeCreated
+// Inside extension-level nodeCreated(node)
 if (typeof app.widgets?.MULTI_BUTTON === "function") {
-    const row = app.widgets.MULTI_BUTTON(this, "my_actions", {
+    const row = app.widgets.MULTI_BUTTON(node, "my_actions", {
         options: {
             buttons: [
-                {
-                    label: "🔄 Refresh",
-                    callback: () => {
-                        // Refresh logic here
-                    },
-                },
-                {
-                    label: "🗑️ Delete",
-                    confirm: "Are you sure?",  // shows confirmation dialog
-                    callback: () => {
-                        // Delete logic here
-                    },
-                },
+                { label: "Refresh", callback: () => refreshModels(node) },
+                { label: "Delete", confirm: "Are you sure?", callback: () => deleteItems(node) },
             ],
-            height: 28,   // button height in px
-            gap: 10,      // gap between buttons
-            pad: 16,      // horizontal padding
-            alternate: false,  // true = alternating colors for >2 buttons
+            height: 28,
+            gap: 10,
+            pad: 16,
+            alternate: false,
         },
-    }, app);  // NOTE: 4th argument is `app`
+    }, app);
 
-    this.addCustomWidget(row);
-
-    // Store reference for later state updates
-    this._actionRow = row;
-
-    // Enable/disable individual buttons
-    this._updateButtons = () => {
-        if (!this._actionRow) return;
-        this._actionRow.setDisabled(0, !this._canRefresh());  // button index 0
-        this._actionRow.setDisabled(1, !this._canDelete());   // button index 1
-        this._actionRow.update();  // repaint
+    node.addCustomWidget(row);
+    node._actionRow = row;
+    node._updateButtons = () => {
+        node._actionRow.setDisabled(0, !canRefresh(node));
+        node._actionRow.setDisabled(1, !canDelete(node));
+        node._actionRow.update();
     };
-
-    this._updateButtons();
+    node._updateButtons();
 }
 ```
 
 ### 5.2 `app.widgets.BUTTON` — single button
 
+Apply the same version guard and `nodeCreated` lifecycle:
+
 ```javascript
 if (typeof app.widgets?.BUTTON === "function") {
-    const btn = app.widgets.BUTTON(this, "refresh_btn", {
-        label: "🔄 Refresh Models",
-        callback: () => {
-            // Refresh logic
-        },
+    const btn = app.widgets.BUTTON(node, "refresh_btn", {
+        label: "Refresh Models",
+        callback: () => refreshModels(node),
     }, app);
-
-    this.addCustomWidget(btn);
+    node.addCustomWidget(btn);
 }
 ```
 
@@ -412,7 +428,6 @@ const w = node.widgets?.find(w => w.name === "model_key");
 if (w && w.options) {
     // FULL REPLACEMENT — not push, to avoid accumulation of stale entries
     w.options.values = ["", ...newModelKeys];
-    triggerComboReactivity(w);
     node.setDirtyCanvas(true, true);
 }
 ```
@@ -420,99 +435,55 @@ if (w && w.options) {
 > ⚠️ **Always use full replacement** (`w.options.values = [...]`), never
 > incremental `push()`. Push accumulates stale entries when models are removed.
 
-### 6.2 Vue Reactivity Workaround (Nodes 2.0 / V3 frontend)
+### 6.2 Store-backed values and combo updates
 
-ComfyUI's modern frontend uses Vue reactivity. Directly mutating
-`widget.options.values` does **NOT** trigger a re-render. The combo keeps
-showing stale options until the next Run.
+Widget values are store-backed, but `widget.value` remains the supported extension surface.
+Do not import or call `useWidgetValueStore()` from extension code.
 
-**Fix: force a reactive update by re-assigning `widget.value`:**
-
-```javascript
-function triggerComboReactivity(widget) {
-    const cur = widget.value;
-    // Vue's reactive setter short-circuits on Object.is(old, new),
-    // so we write a transient sentinel first to defeat the equality check.
-    widget.value = cur + "\x00";
-    widget.value = cur;
-}
-```
-
-Call this **every time** you mutate `options.values`.
-
-Additionally, to clear the backend `value_not_in_list` validation error
-(the red outline on the widget):
+After a full `options.values` replacement, set a valid selection when necessary and request
+a canvas redraw:
 
 ```javascript
-function forceWidgetReactiveUpdate(node, widget) {
-    if (!widget) return;
-    const value = widget.value;
-    if (typeof value === "string") {
-        widget.value = value + "\x00";
-        widget.value = value;
-    }
-    node?.onWidgetChanged?.(widget.name, value, value, widget);
+combo.options.values = newValues;
+if (!newValues.includes(combo.value)) {
+    combo.value = newValues[0] ?? "";
 }
+node.setDirtyCanvas(true, true);
 ```
+
+`widget.setValue(value, { node, canvas })` is the path used by frontend-driven edits. If an
+extension overrides it, accept options shaped `{ node, e?, canvas? }`; pointer event and
+canvas may be absent. Number widgets can clamp/convert the accepted value, and callbacks
+receive that accepted value.
+
+There is no official universal requirement to toggle a string through a null-byte sentinel.
+The existing model selector uses that workaround for an older Vue reactivity path. Treat it
+as project-specific legacy behavior and do not copy it into new code. Existing selector
+selection and Python-widget synchronization were exercised successfully on frontend 1.61.15
+on 2026-12-07; that verifies this workflow, not a general stable sentinel API.
 
 ### 6.3 Serialisation
 
 - **Canvas widgets** are serialised automatically via `node.widgets_values`.
-- **DOM widgets** need explicit `getValue`/`setValue` in `addDOMWidget` options.
-- To force serialisation of a widget that normally isn't saved:
-  ```javascript
-  node.serialize_widgets = true;
-  ```
+- **DOM widgets** need explicit `getValue`/`setValue` in `addDOMWidget` options when their
+  own value must round-trip through workflow JSON.
+- Persist other per-node extension data in `node.properties` and per-graph data in
+  `graph.extra`. Runtime caches such as `node._data` are not persistence contracts.
+- `onSerialize` / `onConfigure` retain their signatures, but store-backed nodes require
+  care: follow the official serialization migration instead of mutating arbitrary
+  top-level serialized fields.
 
 ### 6.4 Primitive Node Support (advanced)
 
-If your combo input should be connectable to a **Primitive node**, you need to
-override the internal `GET_CONFIG` symbol so Primitives read live options
-instead of the static Python stub.
+Primitive-node combo configuration is frontend-version-specific. Do not discover private
+`GET_CONFIG` symbols by enumerating object properties and do not depend on internal widget
+or topology stores. Use supported widget configuration APIs where they cover the task;
+otherwise inspect the installed frontend source and record a narrowly scoped compatibility
+contract before implementing the integration.
 
-```javascript
-function findGetConfigSymbol(node) {
-    for (const input of node.inputs ?? []) {
-        if (!input.widget) continue;
-        for (const sym of Object.getOwnPropertySymbols(input.widget)) {
-            const val = input.widget[sym];
-            if (typeof val === "function") {
-                try {
-                    if (Array.isArray(val())) return sym;
-                } catch {}
-            }
-        }
-    }
-    return null;
-}
-
-function installComboGetConfig(node, widgetName) {
-    const sym = findGetConfigSymbol(node);
-    if (!sym) return;
-    const input = node.inputs?.find(i => i.widget?.name === widgetName);
-    const combo = node.widgets?.find(w => w.name === widgetName);
-    if (!input?.widget || !combo) return;
-
-    input.widget[sym] = () => {
-        return [(combo.options?.values ?? []).slice(), {}];
-    };
-}
-
-// Call after node creation:
-installComboGetConfig(node, "model_key");
-
-// And after every options update, notify connected Primitives:
-function refreshConnectedPrimitives(node, widgetName) {
-    const input = node.inputs?.find(i => i.widget?.name === widgetName);
-    if (!input || input.link == null) return;
-    const link = node.graph?.links?.[input.link];
-    if (!link) return;
-    const sourceNode = node.graph?.getNodeById?.(link.origin_id);
-    if (typeof sourceNode?.refreshComboInNode === "function") {
-        sourceNode.refreshComboInNode();
-    }
-}
-```
+For connection state, use `node.findInputSlot()`, `node.getInputLink()` and graph/node
+lookup methods rather than deprecated `input.link` reads. Treat link and node IDs as strings
+at frontend boundaries.
 
 ---
 
@@ -556,21 +527,20 @@ PromptServer.instance.send_sync("mynode.update_data", {
 })
 ```
 
-JS side (register in `onNodeCreated` or `setup`):
+JS side, registered from `nodeCreated(node)` or another owner lifecycle:
 ```javascript
 import { api } from "../../scripts/api.js";
 
-this.handleDataUpdate = (event) => {
-    this._data = event.detail;
+node.handleDataUpdate = (event) => {
+    node._data = event.detail;
     // Update widgets...
 };
-api.addEventListener("mynode.update_data", this.handleDataUpdate);
+api.addEventListener("mynode.update_data", node.handleDataUpdate);
 
-// Cleanup on node removal
-const origOnRemoved = this.onRemoved;
-this.onRemoved = function () {
-    api.removeEventListener("mynode.update_data", this.handleDataUpdate);
-    origOnRemoved?.call(this);
+const origOnRemoved = node.onRemoved;
+node.onRemoved = function () {
+    api.removeEventListener("mynode.update_data", node.handleDataUpdate);
+    origOnRemoved?.apply(this, arguments);
 };
 ```
 
@@ -592,12 +562,15 @@ function repopulateCombo(node, widgetName, newValues) {
         combo.value = newValues[0] || "";
     }
 
-    triggerComboReactivity(combo);
     node.setDirtyCanvas(true, true);
 }
 ```
 
 ### 8.2 Resizing the node after content changes
+
+`node.setSize()` and `node.computeSize()` remain public APIs. With the Vue renderer,
+`node.size` is the requested size rather than measured content bounds; use `getBounding()`
+or `boundingRect` when actual rendered geometry matters.
 
 ```javascript
 // After showing/hiding info panels or changing widget content:
@@ -607,11 +580,12 @@ const size = node.computeSize();
 node.setSize([Math.max(size[0], 250), Math.max(size[1], 200)]);
 ```
 
-### 8.3 Surviving global Refresh (R key / refresh button)
+### 8.3 Surviving global node-definition refresh
 
-ComfyUI's global Refresh (`reloadNodeDefs`) resets all combo `options.values`
-to the static Python stub. If your combos are populated dynamically, implement
-the `refreshComboInNodes` extension hook to restore them:
+Node-definition refresh can restore Python-declared combo options. Reapply live options
+through a refresh hook supported by the installed frontend and verify the actual path in
+the UI. The following illustrates the project pattern, not a universal cross-version
+contract:
 
 ```javascript
 app.registerExtension({
@@ -628,14 +602,17 @@ app.registerExtension({
 });
 ```
 
-Store the last-known data on the node instance (`node._data`) so
-`_repopulateCombos` can rebuild options without a server round-trip.
+Store the last-known data as a runtime cache on the node instance (`node._data`) so
+`_repopulateCombos?.()` can rebuild options without a server round-trip. If that data must
+survive workflow serialization, store it in `node.properties` instead.
 
 ---
 
 ## 9. Resource Cleanup
 
-**Always** clean up event listeners when a node is removed:
+**Always** clean up event listeners when their owner is removed. For shared node lifecycle
+observation, prefer `graph.events` (`node:before-removed`, `node:removed`) over replacing a
+single-slot handler. When using per-node `onRemoved`, preserve the previous callback.
 
 ```javascript
 // Pattern A: manual cleanup in onRemoved (for api.addEventListener)
@@ -668,14 +645,10 @@ this.onRemoved = function () {
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| DOM widget not visible | Missing `minHeight` in `addDOMWidget` options | Add `{ minHeight: 40 }` (or appropriate value) |
-| DOM widget not visible | Widget created in `beforeRegisterNodeDef` instead of `nodeCreated` | Move to `nodeCreated` hook |
-| Canvas button not appearing | `app.widgets.MULTI_BUTTON` not available | Check `typeof app.widgets?.MULTI_BUTTON === "function"` |
-| Combo shows stale options | `options.values` mutated without Vue reactivity trigger | Call `triggerComboReactivity(widget)` after mutation |
-| Combo shows red "value not in list" outline | Value not present in `options.values` | Ensure value is pushed/replaced in `options.values` before setting `widget.value` |
+| DOM widget not visible | Content, height or node geometry does not reserve usable space | Inspect the DOM and rendered bounds; set suitable layout options and node size |
 | Widget init code never runs | Filtering by wrong property (`node.type` vs `nodeData.name`) | For V3 nodes: check `nodeData.name` in `beforeRegisterNodeDef`; check `node.comfyClass` or `node.type` in `nodeCreated` |
 | Widget init runs twice | No double-init guard | Add `if (node.__myExtInit) return; node.__myExtInit = true;` |
-| Combo resets after global Refresh (R) | `reloadNodeDefs` resets options to Python stub | Implement `refreshComboInNodes()` extension hook |
+| Combo resets after global Refresh (R) | `reloadNodeDefs` resets options to Python stub | Reapply live options through a verified refresh hook |
 | `addDOMWidget` throws | Called on a node that doesn't support it | Check `typeof node.addDOMWidget === "function"` |
 | Node too small for widget content | Node size not updated after dynamic content | Call `node.setSize(node.computeSize())` |
 | Styles not applied to DOM widget | CSS file not loaded — ComfyUI does not auto-load `.css` | Load CSS explicitly via dynamic `<link>`, ES import, or inline `<style>`. See "Loading CSS Files" in `ComfyUI_JS_Base.md`. |
@@ -760,71 +733,54 @@ io.Combo.Input(
 ),
 ```
 
-JavaScript:
+JavaScript, using the per-instance hook and a guarded optional button helper:
+
 ```javascript
 import { app } from "../../scripts/app.js";
 
 app.registerExtension({
     name: "caradat.model_selector",
 
-    async beforeRegisterNodeDef(nodeType, nodeData) {
-        if (nodeData.name !== "caradat.LMStudioModelSelector") return;
+    async nodeCreated(node) {
+        if (node.type !== "caradat.LMStudioModelSelector") return;
+        if (node.__selectorInit) return;
+        node.__selectorInit = true;
 
-        const onNodeCreated = nodeType.prototype.onNodeCreated;
-        nodeType.prototype.onNodeCreated = function () {
-            onNodeCreated?.apply(this, arguments);
-
-            // Add refresh button via MULTI_BUTTON
-            if (typeof app.widgets?.MULTI_BUTTON === "function") {
-                const node = this;
-                const row = app.widgets.MULTI_BUTTON(this, "selector_actions", {
-                    options: {
-                        buttons: [
-                            {
-                                label: "🔄 Refresh Models",
-                                callback: async () => {
-                                    const host = node.widgets?.find(w => w.name === "host")?.value || "localhost";
-                                    const port = node.widgets?.find(w => w.name === "port")?.value || 1234;
-                                    try {
-                                        const resp = await fetch("/api/lmstudio/fetch_models", {
-                                            method: "POST",
-                                            headers: { "Content-Type": "application/json" },
-                                            body: JSON.stringify({ host, port }),
-                                        });
-                                        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-                                        const data = await resp.json();
-                                        if (data.error) throw new Error(data.error);
-
-                                        const models = data.models || [];
-                                        const combo = node.widgets?.find(w => w.name === "model_key");
-                                        if (combo) {
-                                            combo.options.values = models.map(m => m.formatted_option);
-                                            if (combo.options.values.length > 0) {
-                                                combo.value = combo.options.values[0];
-                                            }
-                                            triggerComboReactivity(combo);
-                                            node.setDirtyCanvas(true, true);
-                                        }
-                                    } catch (err) {
-                                        console.error("[ModelSelector] Refresh failed:", err);
-                                    }
-                                },
-                            },
-                        ],
-                        height: 28, gap: 10, pad: 16,
-                    },
-                }, app);
-
-                this.addCustomWidget(row);
-            }
-        };
+        if (typeof app.widgets?.MULTI_BUTTON !== "function") return;
+        const row = app.widgets.MULTI_BUTTON(node, "selector_actions", {
+            options: {
+                buttons: [{
+                    label: "Refresh Models",
+                    callback: () => refreshModels(node),
+                }],
+                height: 28,
+                gap: 10,
+                pad: 16,
+            },
+        }, app);
+        node.addCustomWidget(row);
     },
 });
 
-function triggerComboReactivity(widget) {
-    const cur = widget.value;
-    widget.value = cur + "\x00";
-    widget.value = cur;
+async function refreshModels(node) {
+    const host = node.widgets?.find(w => w.name === "host")?.value || "localhost";
+    const port = node.widgets?.find(w => w.name === "port")?.value || 1234;
+    const response = await fetch("/api/lmstudio/fetch_models", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ host, port }),
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const data = await response.json();
+    if (data.error) throw new Error(data.error);
+
+    const combo = node.widgets?.find(w => w.name === "model_key");
+    if (!combo) return;
+    combo.options.values = (data.models || []).map(model => model.key);
+    if (!combo.options.values.includes(combo.value)) {
+        combo.value = combo.options.values[0] || "";
+    }
+    node.setDirtyCanvas(true, true);
 }
 ```
 
@@ -832,7 +788,11 @@ function triggerComboReactivity(widget) {
 
 ```javascript
 import { app } from "../../scripts/app.js";
-import "./model_selector.css"; // ✅ explicitly load styles (works in Vite dev, but consider using dynamic <link> for production)
+
+const link = document.createElement("link");
+link.rel = "stylesheet";
+link.href = new URL("./model_selector.css", import.meta.url).href;
+document.head.appendChild(link);
 
 app.registerExtension({
     name: "caradat.model_selector_dom",
@@ -929,7 +889,6 @@ async function populate(node, widget, combo, info, status) {
         const pyCombo = node.widgets?.find(w => w.name === "model_key");
         if (pyCombo?.options) {
             pyCombo.options.values = models.map(m => m.key);
-            triggerComboReactivity(pyCombo);
         }
     } catch (err) {
         status.textContent = `❌ ${err.message}`;
@@ -940,34 +899,28 @@ async function populate(node, widget, combo, info, status) {
 function syncKey(node, key) {
     const w = node.widgets?.find(w => w.name === "model_key");
     if (!w) return;
-    if (Array.isArray(w.options?.values) && !w.options.values.includes(key)) {
-        w.options.values.push(key);
-    }
+    w.options.values = [...new Set([...(w.options?.values ?? []), key])];
     w.value = key;
     node.setDirtyCanvas(true, true);
 }
 
-function triggerComboReactivity(widget) {
-    const cur = widget.value;
-    widget.value = cur + "\x00";
-    widget.value = cur;
-}
 ```
 
 ---
 
 ## ✅ Validation Checklist (Widgets)
 
-- [ ] `addDOMWidget` called with `{ minHeight: N }` — widget is visible.
+- [ ] DOM widget has a verified layout and visible rendered bounds.
 - [ ] `addDOMWidget` called inside `nodeCreated` hook, not `beforeRegisterNodeDef`.
 - [ ] Double-init guard present (`node.__init` flag).
 - [ ] Node type filtering checks **both** `comfyClass` and `type`/`nodeData.name`.
 - [ ] `options.values` updated via **full replacement**, not incremental push.
-- [ ] `triggerComboReactivity()` called after every `options.values` mutation.
-- [ ] `node.setSize(node.computeSize())` called after dynamic content changes.
-- [ ] Global event listeners cleaned up in `onRemoved`.
-- [ ] `refreshComboInNodes()` implemented if combos are populated dynamically.
+- [ ] Combo updates use public widget APIs and a valid selected value; no private store access.
+- [ ] Node size or rendered bounds checked after dynamic content changes.
+- [ ] Global event listeners cleaned up through owner lifecycle.
+- [ ] Dynamic combos survive the installed frontend's node-definition refresh path.
 - [ ] Error handling: try/catch around fetch, error displayed in status area.
-- [ ] `app.widgets.MULTI_BUTTON` guarded with `typeof` check.
-- [ ] DOM widget `getValue`/`setValue` implemented for serialisation.
-- [ ] If DOM widget uses CSS classes, stylesheet is loaded explicitly (via `<link>`, ES import, or inline `<style>`).
+- [ ] Optional `app.widgets.*` helpers guarded with `typeof` checks.
+- [ ] DOM widget `getValue`/`setValue` implemented when its value must be serialized.
+- [ ] Custom persisted data uses `node.properties` / `graph.extra`.
+- [ ] If DOM widget uses CSS classes, stylesheet is loaded explicitly via a module-relative URL.

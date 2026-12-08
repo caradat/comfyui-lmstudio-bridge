@@ -7,9 +7,11 @@ whenToUse: When changing root __init__.py, nodes/**, backend structure, registra
 
 # comfyui-backend — ComfyUI Architecture & Context Management
 
-This document defines the strict architectural patterns and file organization rules for developing multi-node Custom Node packs for ComfyUI (V3 API).
+This document defines the architectural patterns and file organization rules for developing multi-node Custom Node packs for ComfyUI (V3 API).
 
-> **Note:** This document combines official ComfyUI V3 API requirements with project-specific architectural conventions designed to optimize AI agent workflow and prevent context window bloat.
+> **Scope:** This document combines official ComfyUI V3 API requirements with project-specific architectural conventions designed to optimize AI agent workflow and prevent context window bloat.
+>
+> **Local API baseline:** ComfyUI 0.47.3, inspected on 2026-12-07 in the installation root identified by `skill:comfyui-ide`. For exact runtime signatures, inspect that installation's `comfy_api/latest/_io.py`; for migration guidance, see https://docs.comfy.org/custom-nodes/v3_migration.
 
 The primary goal of this architecture is to **prevent Context Window Bloat**. When a node pack grows beyond 3-5 nodes, keeping all code in a single `nodes.py` file forces the AI agent to load thousands of lines of irrelevant code into its context, leading to hallucinations, degraded performance, and logic errors.
 
@@ -39,8 +41,8 @@ your-node-pack/
 └── nodes/                      # [PACKAGE] All backend node logic
     ├── __init__.py             # [AGGREGATOR] Registers all nodes via ComfyExtension
     ├── helpers.py              # [SHARED] Simple stateless utilities
-    ├── lmstudio_bridge.py      # One node per file — snake_case of class name
-    ├── lmstudio_unload.py      # One node per file
+    ├── bridge.py                 # One node per file — concise snake_case name
+    ├── unload_models.py          # One node per file
     ├── image_resizer.py        # One node per file
     ├── regex_replace.py        # One node per file
     └── ...                     # Other node files
@@ -58,14 +60,14 @@ your-node-pack/
 
 ### File Naming Convention
 
-Node file names MUST be the **snake_case version of the node class name**:
+Node file names MUST use concise, stable **snake_case** names that match the node's responsibility. They do not have to reproduce the full class name. Preserve existing file names unless a rename is explicitly requested.
 
 | Class Name | File Name |
 |---|---|
-| `LMStudioBridgeNode` | `lmstudio_bridge.py` |
+| `LMStudioBridgeNode` | `bridge.py` |
+| `LMStudioUnloadModels` | `unload_models.py` |
 | `ImageResizerNode` | `image_resizer.py` |
 | `RegexReplaceNode` | `regex_replace.py` |
-| `SaveImageWithMetadata` | `save_image_with_metadata.py` |
 
 ### When to Use `core/` vs `nodes/helpers.py`
 
@@ -106,8 +108,8 @@ It must contain **ONLY** imports and the `ComfyExtension` class — no helper fu
 from comfy_api.latest import ComfyExtension, io
 
 # Explicit imports — one per node file
-from .lmstudio_bridge import LMStudioBridgeNode
-from .lmstudio_unload import LMStudioUnloadModels
+from .bridge import LMStudioBridgeNode
+from .unload_models import LMStudioUnloadModels
 from .image_resizer import ImageResizerNode
 from .regex_replace import RegexReplaceNode
 
@@ -166,7 +168,7 @@ class ImageResizerNode(io.ComfyNode):
       return io.NodeOutput(pil_to_tensor(resized))
 ```
 
-> **Critical:** `io.NodeOutput` **must** be called with **positional arguments only** for the output values, in the exact order the outputs were declared in `define_schema`. Named arguments like `config=...` will cause `TypeError`. The special `ui` argument (used for previews or save helpers) is always passed as a keyword argument and does not affect output order.
+> **Critical:** `io.NodeOutput` **must** be called with **positional arguments only** for the output values, in the exact order the outputs were declared in `define_schema`. Named arguments like `config=...` will cause `TypeError`. Control arguments such as `ui`, `expand` and `block_execution` are passed as keyword arguments and do not affect output order.
 
 ### 4. `nodes/helpers.py` (Simple Shared Utilities)
 
@@ -192,6 +194,21 @@ Typical modules:
 - `core/models.py` — complex business logic (e.g., model management with state)
 
 `core/` modules must **NOT** import from `comfy_api` or any node files, **with one exception**: `core/base_nodes.py` is explicitly allowed to import `comfy_api.latest` in order to define abstract base classes (e.g., `class BaseNode(io.ComfyNode)`). All other `core/` modules must remain free of `comfy_api` dependencies to enable standalone testing without ComfyUI installed.
+
+## External-Service Node Contracts
+
+- Validate host, port, paths and security-sensitive inputs again in `execute`; early widget
+  validation does not cover every linked or direct value.
+- Dynamic Combo options updated only in JavaScript still fail Python prompt validation. See
+  `skill:comfyui-data` “Dynamic Combo and `AnyType` contracts”.
+- Treat external acceptance and confirmed readiness as different states. Confirm with fresh
+  reads and return a warning for unconfirmed operations instead of false success.
+- Use fresh snapshots before destructive operations, invalidate caches after state changes
+  and confirm the resulting state without stale responses.
+- Preserve bounded server error details and retry only identifiable transient failures.
+- Keep progress bookkeeping scoped to one execution when concurrent runs are possible.
+- Verify these contracts with real prompt validation and `/prompt` workflows using a local
+  mock before optional live checks. Load `skill:comfyui-verification` for the full recipe.
 
 ---
 
@@ -247,15 +264,16 @@ class MyPassthroughNode(io.ComfyNode):
         )
     
     @classmethod
-    def execute(cls, data=None, ...):
-        # Perform side effects, then return data unchanged
-        return io.NodeOutput(data, ...)
+    def execute(cls, data=None):
+        return io.NodeOutput(data)
 ```
 
 > **Important:**
 > - When using `io.AnyType`, you do **not** need to override `VALIDATE_INPUTS` – the V3 API handles it automatically.
 > - This pattern is preferred over the legacy `AnyType` class (which overrides `__ne__`), as it is cleaner and officially supported.
 > - Use `io.AnyType` sparingly – only for nodes that genuinely need to accept any type (e.g., passthrough or logging nodes).
+> - `AnyType` erases wire-type identity. Do not interpret a dictionary as a typed config from
+>   one shared key; require the dataclass or an exact config shape before typed side effects.
 
 ### List Inputs and Outputs (V3 List Processing)
 
@@ -375,8 +393,8 @@ When defining inputs and outputs, use additional parameters to improve user expe
 | `display_mode` | `io.NumberDisplay` | `io.NumberDisplay.number` (default) or `io.NumberDisplay.slider` |
 | `min` / `max` | `int` or `float` | Required when using `display_mode=slider` |
 | `step` | `int` or `float` | Step increment for slider controls |
-| `round` | `int` | Number of decimal places for display |
-| `gradient_stops` | `list[tuple[float, str]]` | Color gradients for sliders, e.g. `[(0, "#ff0000"), (1, "#00ff00")]` |
+| `round` | `float` | Rounding increment for float display |
+| `gradient_stops` | `list[dict]` | Gradient-stop objects for float gradient sliders; check the installed frontend for their exact shape |
 | `multiline` | `bool` | Enable multi-line text area for string inputs |
 | `dynamic_prompts` | `bool` | Enable wildcard syntax for string inputs |
 | `placeholder` | `str` | Placeholder text shown when the field is empty |
@@ -520,7 +538,7 @@ class ImageLoaderNode(io.ComfyNode):
 ```
 
 ⚠️ **When to add `validate_inputs` or `fingerprint_inputs`:**
-Follow the decision flowchart in `ComfyUI.md`. In most cases, these methods are **not needed**. Only add them if your node genuinely requires early validation or external-state caching. **Always prefer the simpler approach.**
+In most cases, these methods are **not needed**. Only add them if the node genuinely requires early validation or external-state caching. **Always prefer the simpler approach.**
 
 ---
 
@@ -530,7 +548,7 @@ Nodes that produce previews or save files to disk should use the `ui` module fro
 
 - For image preview: `ui.PreviewImage`
 - For saving images with metadata: `ui.ImageSaveHelper.get_save_images_ui()`
-- Always set `is_output_node=True` for terminal nodes
+- Set `is_output_node=True` for nodes with side effects or nodes that should be explicit partial-execution targets; do not set it merely because a node is the last data producer in a branch
 
 ```python
 from comfy_api.latest import io, ui
@@ -631,56 +649,49 @@ class BatchProcessor(io.ComfyNode):
 
 ## 📊 Progress Reporting (User Feedback)
 
-When a node performs a long‑running operation (e.g., iterating over many items, processing large batches, or calling external APIs), you can report progress to the ComfyUI frontend. This displays a progress bar in the UI, improving user experience.
+Long-running nodes can report progress to the frontend. Current V3 documentation uses
+`ComfyAPI` with async `execute`; existing synchronous nodes can use `ComfyAPISync`.
+Official reference: https://docs.comfy.org/custom-nodes/v3_migration#progress-reporting
 
-**Implementation steps:**
-
-1. Import `ComfyAPISync` from the `v0_0_2` API (synchronous version, suitable for use inside `execute`):
-   ```python
-   from comfy_api.v0_0_2 import ComfyAPISync
-   ```
-
-2. Create a global (or class‑level) instance of `ComfyAPISync`:
-   ```python
-   api_sync = ComfyAPISync()
-   ```
-
-3. Inside `execute()`, call `api_sync.execution.set_progress(value, max_value)` at regular intervals.
-   - `value` and `max_value` can be any numbers; the bar shows `value/max_value * 100%`.
-
-4. **Important:** The call is synchronous and may block briefly. ComfyUI throttles calls to avoid flooding the UI, but you should still call it frequently enough (e.g., every 0.05–0.1 seconds) for smooth updates.
-
-**Example – progress during a delay (common when waiting for memory release):**
+Async V3 pattern:
 
 ```python
-import time
+from comfy_api.latest import ComfyAPI, io
+
+api = ComfyAPI()
+
+class MyNode(io.ComfyNode):
+    @classmethod
+    async def execute(cls, images):
+        total = len(images)
+        for index, image in enumerate(images):
+            process(image)
+            await api.execution.set_progress(value=index + 1, max_value=total)
+        return io.NodeOutput(result)
+```
+
+Synchronous pattern used by this project:
+
+```python
+from comfy_api.latest import io
 from comfy_api.v0_0_2 import ComfyAPISync
 
 api_sync = ComfyAPISync()
 
 class MyNode(io.ComfyNode):
     @classmethod
-    def execute(cls, data=None, delay_seconds=10):
-        # ... perform main work ...
-
-        # Show progress during the delay
-        if delay_seconds > 0:
-            steps = delay_seconds * 20  # 20 updates per second
-            for step in range(steps + 1):
-                progress = step / steps
-                api_sync.execution.set_progress(value=progress, max_value=1.0)
-                time.sleep(1.0 / 20)
-        else:
-            api_sync.execution.set_progress(value=1.0, max_value=1.0)
-
-        return io.NodeOutput(data, "Done")
+    def execute(cls, items):
+        total = len(items)
+        for index, item in enumerate(items):
+            process(item)
+            api_sync.execution.set_progress(value=index + 1, max_value=total)
+        return io.NodeOutput(result)
 ```
 
-> **Troubleshooting:**
-> - If the progress bar does not appear, ensure you are calling `set_progress` **during** the execution (not before or after). It is cleared after `execute` returns.
-> - For very fast operations, the bar may flash briefly or not appear at all. Consider adding a small `time.sleep(0.01)` after each update or tie the progress to a longer delay.
-> - If using `ComfyAPISync` and the bar still doesn't show, try adding a tiny sleep (`time.sleep(0.001)`) after each `set_progress` call to allow the event loop to process the update.
-> - You can also use `get_progress_state()` from `comfy_execution.progress` for a lower‑level, more direct API if the above doesn't work.
+- Call progress during `execute`; the execution context determines the node automatically.
+- Throttle chatty external-operation updates by meaningful progress or status changes.
+- Do not add artificial sleeps just to make a progress bar visible.
+- Verify progress in the real frontend after changing the execution path.
 
 --- 
 
@@ -793,8 +804,8 @@ Example:
 
 ### Workflow A: Creating a New Node
 
-1. **Create a new file** `nodes/<snake_case_class_name>.py`.  
-   File name MUST match the class name in snake_case (e.g., `ImageResizerNode` → `image_resizer.py`).  
+1. **Create a new file** `nodes/<snake_case_node_name>.py`.
+   Use the existing concise naming style; do not rename existing files merely to reproduce their class names.
    If the node is a variation of an existing one, first extract the common logic into an abstract base class in `core/base_nodes.py` (do **not** register it in the Aggregator), then create a new file for the variant.
 2. **Write the node class** with `define_schema()` and `execute()`.
    - Use helpers from `nodes/helpers.py` or `core/` where applicable.
@@ -845,7 +856,7 @@ If you write the same utility function in multiple node files:
 
 ❌ **Polluting the Aggregator:** Adding helper functions, constants, or logic other than imports and the extension class inside `nodes/__init__.py`.
 
-❌ **Unnecessary Over-engineering:** Adding `validate_inputs` or `fingerprint_inputs` "just in case". Follow the flowchart in `ComfyUI.md` — most nodes don't need them.
+❌ **Unnecessary Over-engineering:** Adding `validate_inputs` or `fingerprint_inputs` "just in case". Most nodes need neither method.
 
 ❌ **Ignoring UX:** Omitting `tooltip`, `display_mode`, `placeholder`, or `multiline` when they would clearly improve usability.
 
@@ -859,7 +870,7 @@ If you write the same utility function in multiple node files:
 
 ❌ **Duplicate Logic:** Copying helper functions between node files instead of extracting to `helpers.py` or `core/`.
 
-❌ **Using named arguments for output values in `io.NodeOutput`:** Only positional arguments are allowed for data outputs. Named arguments like `result=...` will cause `TypeError`. The only exception is the `ui` keyword argument.
+❌ **Using named arguments for output values in `io.NodeOutput`:** Only positional arguments are allowed for data outputs. Named arguments like `result=...` will cause `TypeError`. Supported control arguments such as `ui`, `expand` and `block_execution` remain keyword-only.
 
 ❌ Passing `is_input_list` to individual inputs such as `io.String.Input`, `io.Int.Input`, or `io.Float.Input`. In V3, list input behavior is defined by `Schema.is_input_list`.
 
@@ -908,7 +919,7 @@ List Node Check: For nodes that consume or produce lists, verify:
 - **Access metadata via `hidden`:** `io.Hidden.unique_id`, `io.Hidden.prompt`, `io.Hidden.extra_pnginfo`.
 - **Publish correctly:** Include `[tool.comfy]` in `pyproject.toml`.
 - **Use keyword arguments:** Never mix positional and named arguments for input/output definitions to avoid version-specific conflicts.
-- **`io.NodeOutput` is positional for outputs:** Output values are passed as positional arguments, `ui` is the only allowed keyword argument.
+- **`io.NodeOutput` is positional for data outputs:** Output values are passed as positional arguments; `ui`, `expand` and `block_execution` are separate keyword arguments.
 - **Ensure backwards compatibility:** When adding new inputs to existing nodes, use `optional=True` and supply legacy defaults in `execute`.
 - Handle lists explicitly: Use `Schema.is_input_list=True` for nodes that consume list inputs, use `Output(is_output_list=True)` for list outputs, and never treat `force_input=True` as list processing.
 

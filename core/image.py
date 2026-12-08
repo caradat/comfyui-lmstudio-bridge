@@ -97,7 +97,9 @@ def encode_image(image_tensor, max_dimension: int) -> tuple[str, str]:
     return img_b64, "image/png"
 
 
-def process_image(image, debug: bool, max_dimension: int) -> tuple[str | None, str | None]:
+def process_image(
+    image, debug: bool, max_dimension: int
+) -> tuple[str | None, str | None]:
     """Process a single image from a batch and return base64 encoded data.
 
     Args:
@@ -114,7 +116,9 @@ def process_image(image, debug: bool, max_dimension: int) -> tuple[str | None, s
     try:
         img_b64, img_mime = encode_image(image, max_dimension)
         if debug:
-            print(f"[LM Studio Bridge] Image encoded as PNG, base64 length: {len(img_b64)}")
+            print(
+                f"[LM Studio Bridge] Image encoded as PNG, base64 length: {len(img_b64)}"
+            )
         return img_b64, img_mime
     except Exception as e:
         error_msg = f"Image encoding failed: {str(e)}"

@@ -16,7 +16,9 @@ surfaces. When LM Studio behavior changes, update this rule and the skill togeth
 `core/models.py` owns model selection and lifecycle; `nodes/` builds user-facing
 requests. The active Bridge path is non-streaming `/api/v1/chat`. The API facts below
 were adapted from OmniPicture's documentation and live checks (2026-11-04 through
-2026-11-24); they were not independently re-verified by this rules-only port.
+2026-11-24); they were not independently live-verified by this rules-only port. Official
+REST endpoint, streaming and authentication pages were read again on 2026-12-07 without
+running new live probes.
 
 ## 1. Tripwires
 
