@@ -9,6 +9,9 @@ live in `.gigacode/rules/`, and detailed skills live in `.gigacode/skills/`.
 - `.agents/skills/` contains small Kimi Code loaders that point to the canonical skill
   bodies. It must not become a second, diverging copy of the documentation.
 - Paths in this file are relative to the repository root.
+- Remaining tasks and the next-session handoff are in `START_HERE.md`.
+- Gitea operations use the repository-root `gitea-agent-rules-kimi-code-gray-pc.md` as their
+  only canonical contract.
 - Code, comments, logs and user-facing node strings are English. Agent-facing rules and
   skills are also English; conversation with the user follows the user's language.
 
@@ -29,7 +32,7 @@ another project's rules.
 | `web/**`, widgets, CSS, JS ↔ Python communication | Both ComfyUI JS digests, then `skill:comfyui-js` and `skill:comfyui-widgets` — relevant sections including cleanup |
 | New project environment/bootstrap, IDE, Python, venv and interpreter configuration | `.gigacode/rules/ComfyUI_IDE.md`, then `skill:comfyui-ide` |
 | Runtime audits, real ComfyUI startup, `/prompt`, mocks or browser verification | `.gigacode/rules/ComfyUI_Verification.md`, `skill:comfyui-ide` for paths, then `skill:comfyui-verification` |
-| Commits, stage completion and commit messages | `.gigacode/rules/Git.md`; commit/push only after a reviewed, verified stage |
+| Commits, stage completion and commit messages | `gitea-agent-rules-kimi-code-gray-pc.md` |
 | `AGENTS.md`, `.gigacode/**`, `.agents/**` | This file and LMBridge documentation-maintenance rules |
 
 When a task explicitly requires a full audit, broader reading is allowed. Otherwise use
@@ -58,8 +61,14 @@ current catalog.
 - Do not create tests or other scaffolding in a project without an established test
   suite unless the user asks for it.
 - After a completed stage, you may commit and push under the conditions in
-  `.gigacode/rules/Git.md`. Never force-push or rewrite history without a separate direct
+  `gitea-agent-rules-kimi-code-gray-pc.md`. Never force-push or rewrite history without a separate direct
   user instruction.
+
+## Session boundaries
+
+- At session start, read `START_HERE.md` and inspect current Git state before changing code.
+- On an explicit transition/new-session preparation request, follow `START_HERE.md` §6:
+  finish the stage, update the plan, verify, commit/push and leave a reliable clean handoff.
 
 ## Documentation maintenance
 
