@@ -40,6 +40,10 @@ protocol details are in `rule:LMSTUDIO-API` and `skill:lmstudio-api`.
   the same host policy as execution nodes. Malformed and non-object bodies are client errors.
 - Process every image as an optimized PNG data URL, resizing the longest side and removing
   fully opaque alpha. Reject known non-vision models when images are present.
+- Model Selector output connects directly to `model_key` on either config producer; both
+  inputs use `force_input=True`. Empty-catalog refreshes preserve a saved key and report it.
+- Bridge leaves absent reasoning/message content as empty strings and preserves both configs
+  on bypass/error outputs. Unload defaults to no artificial delay (`delay_seconds=0`).
 - Update rules and skills in the same change as behavior. Keep `.gigacode/` and `.agents/`
   versioned; local IDE state stays untracked.
 

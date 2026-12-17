@@ -1,13 +1,16 @@
 [project]
 name = "comfyui-lmstudio-bridge"
 description = "A bridge for ComfyUI to seamlessly integrate with LM Studio's capabilities, enabling advanced image-to-text and text generation workflows using local models."
-version = "1.0.1"
+version = "1.0.2"
 license = { file = "LICENSE" }
 requires-python = ">=3.10"
 dynamic = ["dependencies"]
+classifiers = ["Operating System :: OS Independent"]
 
 [project.urls]
 Repository = "https://github.com/caradat/comfyui-lmstudio-bridge"
+Documentation = "https://github.com/caradat/comfyui-lmstudio-bridge#readme"
+"Bug Tracker" = "https://github.com/caradat/comfyui-lmstudio-bridge/issues"
 
 [tool.setuptools.dynamic]
 dependencies = { file = ["requirements.txt"] }
@@ -22,6 +25,5 @@ select = ["E4", "E7", "E9", "F", "I"]
 # Used by Comfy Registry https://comfyregistry.org
 [tool.comfy]
 PublisherId = "caradat"
-DisplayName = "comfyui-lmstudio-bridge"
-Icon = "https://uuhwiahvfvrzsenphewc.supabase.co/storage/v1/object/public/phormulate-media-bucket/lmstudio-comfyui.png"
+DisplayName = "LM Studio Bridge"
 

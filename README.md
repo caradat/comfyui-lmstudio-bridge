@@ -7,7 +7,13 @@
 
 The extension provides eight ComfyUI V3 nodes for chat, typed configuration, model selection, model lifecycle, and config decomposition.
 
-![LM Studio Nodes Workflow](workflow.png)
+![LM Studio workflow with model selection, inference settings, Bridge, and text output](workflow.png)
+
+## Documentation and examples
+
+- [Russian user guide](docs/USER_GUIDE_RU.md) — installation, workflows, security, and troubleshooting.
+- [Ready-to-import workflow](example_workflows/model-selection-and-chat.json) — Model Selector → Inference Config → Bridge → Preview as Text.
+- [Full-size workflow screenshot](docs/assets/workflow-full.png).
 
 ## Features
 
@@ -75,6 +81,15 @@ standard `REQUESTS_CA_BUNDLE` environment variable when a custom CA bundle is re
 Scheme and environment token apply process-wide, not per node.
 
 The extension uses the native `/api/v1/*` API, not an OpenAI-compatible request body.
+
+## Quick start
+
+1. Open `example_workflows/model-selection-and-chat.json` in ComfyUI.
+2. In Model Selector, set the LM Studio host/port, refresh the catalog, and choose a model.
+3. Adjust Inference Config and the Bridge prompt. Use the same host/port on Selector and Bridge.
+4. Run the workflow. The generated message appears in Preview as Text and in the Bridge preview.
+
+The Model Selector output can connect directly to `model_key` on either config node. See the [Russian user guide](docs/USER_GUIDE_RU.md) for vision, explicit loading, stored chats, and unloading examples.
 
 ## LM Studio Bridge node
 
@@ -152,7 +167,7 @@ It explicitly loads the model when needed, passes both configs downstream, and r
 
 ### LM Studio Unload Models
 
-Unloads loaded instances by instance ID using fresh model snapshots. It can pass any data through and optionally keep the model identified by a complete incoming load config. Arbitrary dictionaries that merely contain `model_key` are treated as passthrough data. A configurable post-unload delay allows memory to settle.
+Unloads loaded instances by instance ID using fresh model snapshots. It can pass any data through and optionally keep the model identified by a complete incoming load config. Arbitrary dictionaries that merely contain `model_key` are treated as passthrough data. An optional post-unload delay is disabled by default (`delay_seconds=0`).
 
 ### Split Load Config
 
@@ -162,7 +177,9 @@ Exposes the load-config fields as individual outputs.
 
 **LM Studio Model Selector** displays available models in a custom dropdown. The refresh action calls the extension's PromptServer endpoint, and the selected key is synchronized back to the serialized Python `model_key` widget. New requests cancel stale refreshes. If a saved model is absent from the server, its key is preserved and reported instead of being silently replaced with the first catalog model.
 
-Model loading is handled by Load Model or Bridge, not by the selector itself.
+Model loading is handled by Load Model or Bridge, not by the selector itself. Connect the selector's `STRING` output to the `model_key` input on Inference Config or Load Config to make the selection part of the dataflow.
+
+![LM Studio Model Selector](docs/assets/model-selector.png)
 
 ## Automatic model detection
 

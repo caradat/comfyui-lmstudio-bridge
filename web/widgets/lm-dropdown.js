@@ -78,6 +78,8 @@ class LMDropdown {
         input.readOnly = true;
         input.placeholder = this.inputPlaceholder;
         input.title = "";
+        input.setAttribute("aria-label", this.inputPlaceholder);
+        input.setAttribute("aria-expanded", "false");
 
         const arrow = document.createElement("span");
         arrow.className = "lm-dropdown-arrow";
@@ -136,6 +138,7 @@ class LMDropdown {
      */
     setInputPlaceholder(placeholder) {
         this._input.placeholder = placeholder;
+        this._input.setAttribute("aria-label", placeholder);
     }
 
     /**
@@ -184,6 +187,7 @@ class LMDropdown {
         this._isOpen = true;
         this._list.style.display = "block";
         this._arrow.classList.add("open");
+        this._input.setAttribute("aria-expanded", "true");
     }
 
     /**
@@ -193,6 +197,7 @@ class LMDropdown {
         this._isOpen = false;
         this._list.style.display = "none";
         this._arrow.classList.remove("open");
+        this._input.setAttribute("aria-expanded", "false");
     }
 
     /**

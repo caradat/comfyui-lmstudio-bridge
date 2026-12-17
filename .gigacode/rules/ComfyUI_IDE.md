@@ -28,9 +28,9 @@ project or changing Python, venv, packages, interpreter, import paths, secrets o
 - Load `skill:comfyui-verification` for isolated startup, `/object_info`, `/prompt`, mocks,
   browser checks and cleanup after static/schema checks.
 
-Current local snapshot (2026-12-07): ComfyUI root and backend source are
-`F:\ComfyUI-Installs\ComfyUI (Dec26)\ComfyUI`; runtime Python is 3.13.12, ComfyUI 0.47.3 and
-installed frontend 1.61.15. The project venv remains Python 3.12.11. These are local facts,
+Current local snapshot (2026-12-17): ComfyUI root and backend source are
+`F:\ComfyUI-Installs\ComfyUI (Dec26)\ComfyUI`; runtime Python is 3.13.12, ComfyUI 0.47.5 and
+installed frontend 1.59.15. The project venv remains Python 3.12.11. These are local facts,
 not defaults for other projects.
 
 The complete reusable bootstrap commands, layout, checklist and common mistakes are in

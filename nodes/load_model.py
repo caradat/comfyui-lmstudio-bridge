@@ -13,7 +13,7 @@ from comfy_api.v0_0_2 import ComfyAPISync
 from ..core.client import fetch_models_list
 from ..core.config import resolve_api_token
 from ..core.models import (
-    ensure_model_loaded,
+    ensure_model_loaded_with_status,
     get_effective_model,
     get_model_metadata,
 )
@@ -329,7 +329,7 @@ class LMStudioLoadModelNode(io.ComfyNode):
         status_msg = ""
         _progress_callback(0.0, "Starting model load...")
         try:
-            success = ensure_model_loaded(
+            success, load_status, load_accepted = ensure_model_loaded_with_status(
                 host,
                 port,
                 effective_model,
@@ -353,16 +353,17 @@ class LMStudioLoadModelNode(io.ComfyNode):
                         f"[LM Studio Load Model] Model '{effective_model}' loaded in {load_time}s "
                         f"(context_length={ctx_len})"
                     )
-                status_msg = f"Model '{effective_model}' loaded successfully."
+                status_msg = load_status
                 if debug and meta:
                     load_time = meta.get("load_time_seconds", "N/A")
                     ctx_len = meta.get("load_config", {}).get("context_length", "N/A")
                     status_msg += f" in {load_time}s (context_length={ctx_len})"
+            elif load_accepted:
+                status_msg = f"Warning: {load_status} You can proceed, but the Bridge node might retry."
+                if debug:
+                    print(f"[LM Studio Load Model] {status_msg}")
             else:
-                status_msg = (
-                    f"Warning: Model '{effective_model}' preload request was not confirmed. "
-                    f"It may still be loading. You can proceed, but the Bridge node might retry."
-                )
+                status_msg = f"Error: Model loading failed: {load_status}"
                 if debug:
                     print(f"[LM Studio Load Model] {status_msg}")
         except Exception as e:

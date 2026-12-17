@@ -295,21 +295,20 @@ checks and remove only generated artifacts created by the task.
 This section is local to `comfyui-lmstudio-bridge`; do not copy its paths into unrelated
 projects as defaults.
 
-Environment inspected on 2026-12-07:
+Environment inspected on 2026-12-17:
 
 | Component | Location or version |
 |---|---|
 | ComfyUI root and backend source | `F:\ComfyUI-Installs\ComfyUI (Dec26)\ComfyUI` |
 | ComfyUI runtime interpreter | `F:\ComfyUI-Installs\ComfyUI (Dec26)\ComfyUI\.venv\Scripts\python.exe` |
-| ComfyUI version | 0.47.3 (`comfyui_version.py`) |
+| ComfyUI version | 0.47.5 (`comfyui_version.py`) |
 | Runtime Python | 3.13.12 |
-| Installed frontend package | 1.61.15 (`importlib.metadata.version`) |
+| Installed frontend package | 1.59.15 (`importlib.metadata.version`) |
 | Frontend requirement in this installation | 1.59.15 (`requirements.txt`) |
 | Project development interpreter | `<project>\.venv\Scripts\python.exe`, currently Python 3.12.11 |
 
-The installed frontend version and the parent installation's requirement differ. Treat the
-inspected package version as the runtime fact; do not change the parent installation's
-manifest as part of custom-node documentation work.
+The installed frontend version and the parent installation's requirement match in this
+snapshot. Recheck both after updates; do not change the parent manifest for documentation.
 
 For this installation, a standalone API import can be checked with:
 

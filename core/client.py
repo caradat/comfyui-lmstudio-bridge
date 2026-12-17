@@ -52,7 +52,9 @@ from .config import (
     ERROR_RESPONSE_LIMIT_BYTES,
     LMSTUDIO_API_CHAT_ENDPOINT,
     MODELS_ENDPOINT,
+    MODELS_LOAD_ENDPOINT,
     MODELS_RESPONSE_LIMIT_BYTES,
+    MODELS_UNLOAD_ENDPOINT,
     SSE_EVENT_DATA_LIMIT_CHARS,
     SSE_LINE_LIMIT_CHARS,
     get_transport_scheme,
@@ -315,6 +317,7 @@ def fetch_models_list(
     if api_token:
         headers["Authorization"] = f"Bearer {api_token}"
 
+    resp = None
     try:
         if debug:
             print(f"[LM Studio Client] Fetching models list from {url}")
@@ -353,6 +356,9 @@ def fetch_models_list(
         return None, "Error: LM Studio returned invalid JSON for the model list."
     except requests.exceptions.RequestException as e:
         return None, f"Error when requesting the model list: {str(e)}"
+    finally:
+        if resp is not None:
+            resp.close()
 
 
 def send_chat_request(
@@ -529,6 +535,7 @@ def _send_sse_chat(
 
     # Retry loop for transient 400 (model loading in progress)
     for attempt in range(max_retries + 1):
+        response = None
         try:
             response = get_session().post(
                 url,
@@ -594,6 +601,9 @@ def _send_sse_chat(
 
         except Exception as e:
             return None, f"LM Studio Bridge Error: {str(e)}", 0
+        finally:
+            if response is not None:
+                response.close()
 
     # All retries exhausted — return error from last response status
     return (
@@ -968,6 +978,7 @@ def _send_non_streaming_chat(
     """
     # Retry loop for transient 400 (model loading in progress)
     for attempt in range(max_retries + 1):
+        response = None
         try:
             response = get_session().post(
                 url,
@@ -1027,6 +1038,9 @@ def _send_non_streaming_chat(
 
         except Exception as e:
             return None, f"LM Studio Bridge Error: {str(e)}", 0
+        finally:
+            if response is not None:
+                response.close()
 
 
 def load_model_with_progress(
@@ -1052,8 +1066,6 @@ def load_model_with_progress(
         Progress is 0.4 on success (polling will carry it to 1.0).
         response_data is the JSON body from LM Studio (or None on error).
     """
-    from .config import MODELS_LOAD_ENDPOINT
-
     url = build_base_url(host, port) + MODELS_LOAD_ENDPOINT
     payload = {"model": model_key, "echo_load_config": True}
     payload.update(_filter_http_payload(load_params))
@@ -1061,6 +1073,7 @@ def load_model_with_progress(
     if api_token:
         headers["Authorization"] = f"Bearer {api_token}"
 
+    response = None
     try:
         response = get_session().post(
             url,
@@ -1119,3 +1132,51 @@ def load_model_with_progress(
         return 0.0, f"Error during model loading: {str(e)}", False, None
     except Exception as e:
         return 0.0, f"Unexpected error during model loading: {str(e)}", False, None
+    finally:
+        if response is not None:
+            response.close()
+
+
+def unload_model(
+    host: str,
+    port: int,
+    instance_id: str,
+    api_token: str,
+    timeout_seconds: int,
+    debug: bool = False,
+) -> str | None:
+    """Unload one model instance and return an error message on failure."""
+    url = build_base_url(host, port) + MODELS_UNLOAD_ENDPOINT
+    headers = {"Content-Type": "application/json"}
+    if api_token:
+        headers["Authorization"] = f"Bearer {api_token}"
+
+    response = None
+    try:
+        if debug:
+            print(f"[LM Studio Unload Models] Unloading model: {instance_id}")
+            print(f"[LM Studio Unload Models] Sending request to {url}")
+        response = get_session().post(
+            url,
+            json={"instance_id": instance_id},
+            headers=headers,
+            timeout=(CONNECT_TIMEOUT_SECONDS, timeout_seconds),
+            stream=True,
+            allow_redirects=False,
+        )
+        if debug:
+            print(f"[LM Studio Unload Models] Response status: {response.status_code}")
+        raise_for_http_error(response)
+        _read_response_body(response, MODELS_RESPONSE_LIMIT_BYTES)
+        return None
+    except requests.exceptions.ConnectionError:
+        return f"Cannot connect to LM Studio server at {host}:{port}"
+    except requests.exceptions.Timeout:
+        return f"Request to unload model timed out after {timeout_seconds} seconds"
+    except requests.exceptions.RequestException as e:
+        return f"Failed to unload model: {str(e)}"
+    except Exception as e:
+        return f"Unexpected error unloading model: {str(e)}"
+    finally:
+        if response is not None:
+            response.close()

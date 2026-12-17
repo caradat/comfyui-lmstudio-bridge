@@ -3,9 +3,8 @@
 ARCHITECTURE: BUSINESS LOGIC LAYER
 ==================================
 This module handles model detection, loading, and lifecycle management.
-It does NOT make HTTP requests directly (except for POST /models/load).
-Instead, it relies on client.py as the Single Source of Truth for all
-GET /models data and model loaded status.
+It relies on client.py for HTTP transport, model-list data, loaded status
+and load confirmation requests.
 
 KEY DESIGN PRINCIPLES:
 ---------------------
@@ -146,7 +145,7 @@ def preload_model_with_progress(
     timeout: int = 300,
     progress_callback: Callable[[float, str], None] | None = None,
     **load_params: Any,
-) -> tuple[bool, str]:
+) -> tuple[bool, str, bool]:
     """Load a model and report progress via callback using polling confirmation.
 
     Combines POST /models/load (no SSE — LM Studio does not support streaming
@@ -171,7 +170,7 @@ def preload_model_with_progress(
             /models/load endpoint (e.g. context_length, flash_attention).
 
     Returns:
-        A tuple of (success_bool, final_status_message).
+        A tuple of (confirmed, status_message, request_accepted).
     """
     # Step 1: Send POST /models/load (no SSE support)
     if progress_callback:
@@ -189,6 +188,10 @@ def preload_model_with_progress(
 
     # Step 2: Invalidate cache and poll for confirmation
     invalidate_cache(host, port, api_token)
+    if not load_success:
+        if progress_callback:
+            progress_callback(0.0, load_status or "Model loading failed")
+        return False, load_status or "Model loading failed", False
 
     poll_attempts = 5
     poll_delay = 1.0
@@ -228,7 +231,7 @@ def preload_model_with_progress(
                             print(
                                 f"[LM Studio Models] Model '{model_key}' confirmed after {poll + 1} poll(s)."
                             )
-                        return True, f"Model '{model_key}' loaded successfully."
+                        return True, f"Model '{model_key}' loaded successfully.", True
 
         if poll < poll_attempts - 1:
             # Interim progress during polling (0.5 to 0.5 — capped at 0.5)
@@ -247,11 +250,11 @@ def preload_model_with_progress(
             _MODEL_LOAD_CACHE[(host, port, model_key)] = load_response
         if progress_callback:
             progress_callback(0.5, "Model loading accepted, may still initialise")
-        return False, f"Model '{model_key}' load accepted (may still be initialising)."
-
-    if progress_callback:
-        progress_callback(0.0, load_status or "Model loading failed")
-    return False, load_status or "Model loading failed"
+        return (
+            False,
+            f"Model '{model_key}' load accepted (may still be initialising).",
+            True,
+        )
 
 
 def find_loaded_models(
@@ -325,7 +328,7 @@ def find_fallback_model(
     return model_id, None
 
 
-def ensure_model_loaded(
+def ensure_model_loaded_with_status(
     host: str,
     port: int,
     model_key: str,
@@ -335,8 +338,8 @@ def ensure_model_loaded(
     models_list: list | None = None,
     progress_callback: Callable[[float, str], None] | None = None,
     **load_params: Any,
-) -> bool:
-    """Ensures the specified model is loaded in LM Studio.
+) -> tuple[bool, str, bool]:
+    """Ensure a model is loaded and distinguish rejection from pending confirmation.
 
     This is the main entry point for model loading. It delegates to client.py's
     is_model_loaded() for status checking (single source of truth) and only
@@ -366,7 +369,7 @@ def ensure_model_loaded(
             /models/load endpoint (e.g. context_length, flash_attention).
 
     Returns:
-        True if the model is now loaded, False on failure.
+        A tuple of (confirmed, status_message, request_accepted).
     """
     # 1. If models_list was passed in, check it first (Single Request per Cycle optimization)
     if models_list:
@@ -378,7 +381,7 @@ def ensure_model_loaded(
                         print(
                             f"[LM Studio Models] Model '{model_key}' confirmed loaded via passed models_list."
                         )
-                    return True
+                    return True, f"Model '{model_key}' is already loaded.", False
                 break
 
     # 2. Check unified cache (single source of truth in client.py)
@@ -388,7 +391,7 @@ def ensure_model_loaded(
             print(
                 f"[LM Studio Models] Model '{model_key}' confirmed loaded via client.py cache."
             )
-        return True
+        return True, f"Model '{model_key}' is already loaded.", False
 
     # 3. Requested model is not loaded — preload it.
     # Invalidate old metadata cache before triggering a fresh load.
@@ -398,7 +401,7 @@ def ensure_model_loaded(
     if debug:
         print(f"[LM Studio Models] Model '{model_key}' is not loaded. Preloading...")
 
-    success, _ = preload_model_with_progress(
+    success, status, accepted = preload_model_with_progress(
         host,
         port,
         model_key,
@@ -419,7 +422,33 @@ def ensure_model_loaded(
 
         # Invalidate cached status so next check will be fresh
         invalidate_cache(host, port, api_token)
-    return success
+    return success, status, accepted
+
+
+def ensure_model_loaded(
+    host: str,
+    port: int,
+    model_key: str,
+    api_token: str,
+    debug: bool = False,
+    timeout: int = 300,
+    models_list: list | None = None,
+    progress_callback: Callable[[float, str], None] | None = None,
+    **load_params: Any,
+) -> bool:
+    """Ensure a model is loaded and return only its confirmation status."""
+    loaded, _, _ = ensure_model_loaded_with_status(
+        host,
+        port,
+        model_key,
+        api_token,
+        debug,
+        timeout=timeout,
+        models_list=models_list,
+        progress_callback=progress_callback,
+        **load_params,
+    )
+    return loaded
 
 
 def get_effective_model(

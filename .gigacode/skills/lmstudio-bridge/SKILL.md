@@ -31,7 +31,7 @@ before constructing configs. `None` means "not sent", not a literal API value.
 Layer responsibilities:
 
 - `core/client.py`: HTTP sessions, GET model-list caching, loaded-status caching,
-  chat requests (including currently dormant SSE helpers) and POST model load.
+  chat requests (including currently dormant SSE helpers) and POST model load/unload.
 - `core/models.py`: model selection, capability lookup, load orchestration, load
   confirmation and last-loaded-model persistence.
 - `core/validation.py`: shared host, port, timeout and model-key validation.
@@ -84,8 +84,9 @@ Only LLMs participate in chat auto-detection; embedding and decision models do n
 loading. It must not unload unrelated models. `preload_model_with_progress` sends POST
 `/api/v1/models/load`, invalidates caches and confirms via model-list polling. A load
 request can succeed before the confirmation loop observes the instance. In that case
-`ensure_model_loaded` returns `False`; Load Model reports an unconfirmed-load warning rather
-than `loaded successfully`, while Bridge may still continue to chat.
+`ensure_model_loaded` returns `False`; Load Model uses `ensure_model_loaded_with_status`
+to distinguish this accepted-but-unconfirmed state from a rejected request, while Bridge may
+still continue to chat.
 
 Chat requests retry only model-loading-related HTTP 400 responses up to two times with
 one-second delays. Validation errors are returned immediately with bounded server
@@ -141,12 +142,11 @@ encoding failure returns an error output rather than sending a partial payload.
   are passed through where possible.
 - Capability-query failure is non-critical: log it and continue with `{}`. Do not block
   text generation solely because capabilities could not be read.
-- Avoid sentinel prose such as `No message generated.` being mistaken for model output
-  in future changes; if response diagnostics need improvement, treat that as a behavior
-  change and update this document.
-- Bypass mode performs no network request. It passes images, load config, prompt and
-  previous response id into the defined bypass output shape. Its inference-config output
-  is currently `None`.
+- Empty reasoning/message cases return empty strings. Malformed chat responses return an
+  explicit error instead of sentinel prose that could be mistaken for model output.
+- Bridge preserves both typed configs on success, bypass and available error paths.
+- Bypass mode performs no network request. It passes images, both configs, prompt and
+  previous response id into the defined bypass output shape.
 
 ## 7. Validation and security
 
@@ -178,11 +178,13 @@ encoding failure returns an error output rather than sending a partial payload.
 - Report progress through `ComfyAPISync`; throttle Bridge updates by progress delta or
   status change. Mutable Bridge progress state is thread-local per execution, not a shared
   module dictionary. Do not claim SSE-driven progress on the active non-streaming path.
-- JavaScript uses `addDOMWidget` and the reusable `LMDropdown`. Keep Python `model_key`
-  as the serialized source of truth and synchronize the custom widget back to it. Dynamic
-  keys pass local Combo validation and are checked against the live catalog in `execute`.
-- A missing saved model key is preserved and reported; refresh must not silently replace
-  it with the first catalog model. New model-list requests abort the previous request and
+- JavaScript uses the extension-level `nodeCreated` hook, `addDOMWidget` and the reusable
+  `LMDropdown`. Keep Python `model_key` as the serialized source of truth and synchronize
+  the custom widget back to it. Dynamic keys pass local Combo validation and are checked
+  against the live catalog in `execute`. Both config producers expose `model_key` with
+  `force_input=True`, so Selector output can drive them directly.
+- A missing saved model key is preserved and reported, including when the catalog is empty;
+  refresh must not silently replace it with the first catalog model. New requests abort the previous request and
   use a generation guard so stale responses cannot overwrite newer state. `loadedGraphNode`
   triggers a post-configuration refresh after saved widget values are restored, and the
   single-select dropdown closes after selection.
@@ -246,6 +248,14 @@ Fixed and covered by targeted mocked runtime checks against the Desktop ComfyUI 
   and optional HTTPS avoid mandatory workflow credentials or plaintext-only deployments.
 - PromptServer JSON media/object validation and unconditional image-data redaction close the
   audit's low-severity robustness and privacy gaps.
+- Publication cleanup centralizes unload HTTP in `core/client.py`, closes model/chat/load/
+  unload responses and validates Unload host, port and timeout at execution.
+- Bridge no longer sleeps after ensure-loaded, emits no sentinel reasoning/message text and
+  preserves inference configs on bypass and errors. Unload defaults to zero delay.
+- Load Model distinguishes rejected loads from accepted-but-unconfirmed requests and reports
+  the actual bounded status. Rejected loads do not enter confirmation polling.
+- Selector uses `nodeCreated`, preserves saved keys on empty catalogs and exposes direct
+  model-key links into both config producers. Shared dropdown CSS is no longer duplicated.
 
 ## Verification records
 
@@ -300,6 +310,25 @@ Fixed and covered by targeted mocked runtime checks against the Desktop ComfyUI 
 - Live LM Studio text and vision workflows passed again through the bounded streaming
   transport with `store=false` and no real load/unload. HTTPS policy/URL construction was
   unit-checked; a live TLS server was not part of this verification.
+
+### Publication verification completed on 2026-12-17
+
+- Environment: ComfyUI 0.47.5, runtime Python 3.13.12 and frontend 1.59.15. The project
+  venv used for static checks remained Python 3.12.11.
+- Full Ruff lint/format and security (`S`) checks passed for all 18 Python files; both JS
+  modules passed Node syntax checks. `uv pip check` passed and `uvx pip-audit -r
+  requirements.txt --progress-spinner off` reported no known vulnerabilities on this date.
+- An isolated real ComfyUI registered all eight nodes. Real `/prompt` workflows against a
+  controlled loopback mock passed for chat, empty output, malformed output, explicit load,
+  rejected load, accepted-but-unconfirmed load, dynamic Selector, Selector→Config→Bridge,
+  bypass config passthrough, Unload→Load Model and public-host rejection.
+- Browser checks on frontend 1.59.15 covered Selector creation through `nodeCreated`, real
+  read-only catalog loading, explicit selection, dropdown close, Python Combo sync, save/reload
+  restoration and saved-key preservation on an empty catalog. The final example executed through
+  the built-in Preview as Text node and produced the captured demonstration response.
+- Current `workflow.png`, full UI, Selector, Bridge and node-library images were captured from
+  this environment. No real model was loaded or unloaded. Temporary servers, tabs, scripts and
+  saved test workflows were removed.
 
 ### Runtime report recorded on 2026-12-07
 

@@ -13,31 +13,18 @@ about the node's activity when delay_seconds is large.
 
 import time
 
-import requests
 from comfy_api.latest import io, ui
-from comfy_api.v0_0_2 import ComfyAPISync  # For progress reporting
+from comfy_api.v0_0_2 import ComfyAPISync
 
-from ..core.client import (
-    build_base_url,
-    fetch_models_list,
-    get_session,
-    invalidate_cache,
-    raise_for_http_error,
-)
-from ..core.config import (
-    CONNECT_TIMEOUT_SECONDS,
-    DEFAULT_HOST,
-    DEFAULT_PORT,
-    MODELS_UNLOAD_ENDPOINT,
-    resolve_api_token,
-)
+from ..core.client import fetch_models_list, invalidate_cache, unload_model
+from ..core.config import DEFAULT_HOST, DEFAULT_PORT, resolve_api_token
 from ..core.models import (
     ensure_model_loaded,
     format_loaded_models_list,
     get_all_loaded_instance_ids,
 )
 from ..core.types import LMSLoadConfig
-from ..core.validation import is_valid_host
+from ..core.validation import validate_common_inputs
 
 # Global instance for progress reporting (thread-safe)
 api_sync = ComfyAPISync()
@@ -115,13 +102,13 @@ class LMStudioUnloadModels(io.ComfyNode):
                 ),
                 io.Int.Input(
                     id="delay_seconds",
-                    default=10,
+                    default=0,
                     min=0,
                     max=300,
                     step=1,
                     advanced=True,
                     display_name="Delay After Unload",
-                    tooltip="Seconds to wait after unloading models before the node completes, allowing time for full memory release",
+                    tooltip="Optional extra wait after unloading before downstream nodes run (0 = no delay)",
                 ),
                 io.Boolean.Input(
                     id="keep_data_model",
@@ -155,7 +142,7 @@ class LMStudioUnloadModels(io.ComfyNode):
         timeout_seconds=600,
         api_token="",
         debug=False,
-        delay_seconds=10,
+        delay_seconds=0,
         keep_data_model=True,
     ) -> io.NodeOutput:
         # Normalize string inputs
@@ -163,12 +150,18 @@ class LMStudioUnloadModels(io.ComfyNode):
         api_token = resolve_api_token(api_token)
         debug = bool(debug)
 
-        # Validate host
-        if not is_valid_host(host):
-            error_msg = f"Invalid host: {host}. Only localhost and private IP addresses are permitted."
+        validation = validate_common_inputs(
+            port=port,
+            timeout_seconds=timeout_seconds,
+            host=host,
+            model_key="",
+        )
+        if validation is not True:
             if debug:
-                print(f"[LM Studio Unload Models] {error_msg}")
-            return io.NodeOutput(data, error_msg, ui=ui.PreviewText(error_msg, cls=cls))
+                print(f"[LM Studio Unload Models] {validation}")
+            return io.NodeOutput(
+                data, validation, ui=ui.PreviewText(validation, cls=cls)
+            )
 
         # Fetch current model list without reusing a stale pre-unload snapshot.
         models_list, error = fetch_models_list(
@@ -305,7 +298,7 @@ class LMStudioUnloadModels(io.ComfyNode):
                             f"[LM Studio Unload Models] Model '{target_config.model_key}' loaded but not found in catalog"
                         )
 
-        total_models = len(loaded_instance_ids)
+        total_models = len(get_all_loaded_instance_ids(models_list))
         unloading_count = len(instance_ids_to_unload)
 
         if debug:
@@ -321,66 +314,20 @@ class LMStudioUnloadModels(io.ComfyNode):
         # Unload each model instance
         unload_errors = []
         for instance_id in instance_ids_to_unload:
-            url = build_base_url(host, port) + MODELS_UNLOAD_ENDPOINT
-            payload = {"instance_id": instance_id}
-            headers = {"Content-Type": "application/json"}
-            if api_token:
-                headers["Authorization"] = f"Bearer {api_token}"
-
-            response = None
-            try:
-                if debug:
-                    print(f"[LM Studio Unload Models] Unloading model: {instance_id}")
-                    print(f"[LM Studio Unload Models] Sending request to {url}")
-
-                response = get_session().post(
-                    url,
-                    json=payload,
-                    headers=headers,
-                    timeout=(CONNECT_TIMEOUT_SECONDS, timeout_seconds),
-                    stream=True,
-                    allow_redirects=False,
-                )
-
+            error = unload_model(
+                host,
+                port,
+                instance_id,
+                api_token,
+                timeout_seconds,
+                debug,
+            )
+            if error:
+                unload_errors.append(error)
                 if debug:
                     print(
-                        f"[LM Studio Unload Models] Response status: {response.status_code}"
+                        f"[LM Studio Unload Models] Error unloading {instance_id}: {error}"
                     )
-
-                raise_for_http_error(response)
-            except requests.exceptions.ConnectionError:
-                err = f"Cannot connect to LM Studio server at {host}:{port}"
-                unload_errors.append(err)
-                if debug:
-                    print(
-                        f"[LM Studio Unload Models] Error unloading {instance_id}: {err}"
-                    )
-            except requests.exceptions.Timeout:
-                err = (
-                    f"Request to unload model timed out after {timeout_seconds} seconds"
-                )
-                unload_errors.append(err)
-                if debug:
-                    print(
-                        f"[LM Studio Unload Models] Error unloading {instance_id}: {err}"
-                    )
-            except requests.exceptions.RequestException as e:
-                err = f"Failed to unload model: {str(e)}"
-                unload_errors.append(err)
-                if debug:
-                    print(
-                        f"[LM Studio Unload Models] Error unloading {instance_id}: {err}"
-                    )
-            except Exception as e:
-                err = f"Unexpected error unloading model: {str(e)}"
-                unload_errors.append(err)
-                if debug:
-                    print(
-                        f"[LM Studio Unload Models] Error unloading {instance_id}: {err}"
-                    )
-            finally:
-                if response is not None:
-                    response.close()
 
         # Invalidate cache before fetching again to confirm unloading
         invalidate_cache(host, port, api_token)
@@ -412,21 +359,10 @@ class LMStudioUnloadModels(io.ComfyNode):
         else:
             result_msg = "No models were loaded to unload"
 
-        # Wait to ensure models are fully unloaded before passing work to next node
-        # Show progress during the delay so the user knows the node is still active
         if delay_seconds > 0:
-            # Use 10 steps per second for smooth progress (adjustable)
-            steps_per_second = 10
-            total_steps = delay_seconds * steps_per_second
-            for step in range(total_steps + 1):
-                # Progress from 0 to 1 (0% to 100%)
-                progress = step / total_steps
-                api_sync.execution.set_progress(value=progress, max_value=1.0)
-                # Sleep for 1/steps_per_second seconds
-                time.sleep(1.0 / steps_per_second)
-        else:
-            # If no delay, just set progress to 1.0 immediately
-            api_sync.execution.set_progress(value=1.0, max_value=1.0)
+            api_sync.execution.set_progress(value=0.0, max_value=1.0)
+            time.sleep(delay_seconds)
+        api_sync.execution.set_progress(value=1.0, max_value=1.0)
 
         return io.NodeOutput(
             data,

@@ -2,7 +2,6 @@
 
 import copy
 import threading
-import time
 
 import torch
 from comfy_api.latest import io, ui
@@ -186,7 +185,7 @@ class LMStudioBridgeNode(io.ComfyNode):
                 LMS_INFERENCE_CONFIG.Output(
                     id="inference_config",
                     display_name="Inference Config",
-                    tooltip="Passthrough inference config (model_key may be updated)",
+                    tooltip="Passthrough inference config",
                 ),
                 io.String.Output(
                     id="message",
@@ -342,13 +341,13 @@ class LMStudioBridgeNode(io.ComfyNode):
             if not isinstance(response_id, str):
                 response_id = str(response_id)
         load_output = load_config.to_dict() if load_config else None
-        inf_output = None  # bypass doesn't produce inference_config
+        inf_output = inference_config.to_dict() if inference_config else None
         return io.NodeOutput(
             images,
             load_output,
             inf_output,
             prompt,
-            "Bypass mode enabled",
+            "",
             {"response_id": response_id, "output": [], "store": False},
             ui=ui.PreviewText(
                 f"Bypass Mode:\nPrompt: {prompt}\n\nSystem Prompt: {system_prompt}\n\nResponse ID: {response_id}",
@@ -866,19 +865,13 @@ class LMStudioBridgeNode(io.ComfyNode):
         """
         reasoning_output = ""
         message_output = ""
-        if "output" in data:
-            for item in data["output"]:
-                if item.get("type") == "reasoning":
-                    reasoning_output += item.get("content", "")
-                if item.get("type") == "message":
-                    message_output += item.get("content", "")
-        else:
-            message_output = "Unexpected response format from server."
-
-        if not reasoning_output:
-            reasoning_output = "No reasoning generated."
-        if not message_output:
-            message_output = "No message generated."
+        for item in data["output"]:
+            if not isinstance(item, dict):
+                continue
+            if item.get("type") == "reasoning":
+                reasoning_output += item.get("content", "")
+            if item.get("type") == "message":
+                message_output += item.get("content", "")
 
         reasoning_output = reasoning_output.strip()
         message_output = message_output.strip()
@@ -913,10 +906,10 @@ class LMStudioBridgeNode(io.ComfyNode):
         )
 
     @classmethod
-    def _error_output(cls, images, load_config, error_message):
+    def _error_output(cls, images, load_config, inference_config, error_message):
         """Create a NodeOutput carrying an error message."""
         load_output = load_config.to_dict() if load_config else None
-        inf_output = None
+        inf_output = inference_config.to_dict() if inference_config else None
         error_response = {
             "error": error_message,
             "output": [],
@@ -994,7 +987,7 @@ class LMStudioBridgeNode(io.ComfyNode):
         error = cls._validate_network_inputs(port, timeout_seconds, host, model_key)
         if error:
             _progress_callback(0.0, "Validation error")
-            return cls._error_output(images, load_cfg, error)
+            return cls._error_output(images, load_cfg, inf_cfg, error)
 
         # Phase 4: Model resolution
         _progress_callback(0.15, "Resolving model...")
@@ -1003,7 +996,7 @@ class LMStudioBridgeNode(io.ComfyNode):
         )
         if error:
             _progress_callback(0.0, "Model resolution error")
-            return cls._error_output(images, load_cfg, error)
+            return cls._error_output(images, load_cfg, inf_cfg, error)
 
         # Phase 5: Model capabilities (non-fatal – returns {} on error)
         model_capabilities = cls._get_model_capabilities(
@@ -1015,7 +1008,7 @@ class LMStudioBridgeNode(io.ComfyNode):
             image_list, model_capabilities, effective_model, debug, max_image_dimension
         )
         if error:
-            return cls._error_output(images, load_cfg, error)
+            return cls._error_output(images, load_cfg, inf_cfg, error)
 
         # Phase 7: Build input data and full payload
         input_data = cls._build_input_data(prompt, processed_images)
@@ -1045,23 +1038,7 @@ class LMStudioBridgeNode(io.ComfyNode):
             _progress_callback,
         )
         if load_error:
-            return cls._error_output(images, load_cfg, load_error)
-
-        # Heartbeat during the 0.5s delay after model load to keep the
-        # progress bar visually alive (LM Studio needs ~0.5s to finalise
-        # model state after ensure_model_loaded completes).
-        # Keep the post-load heartbeat below the response phase's range.
-        # This also avoids reporting completion before the chat request starts.
-        heartbeat_interval = 0.1
-        heartbeat_count = 0
-        progress_state = _get_progress_state()
-        while heartbeat_count < 5:
-            progress_state["progress"] = min(progress_state["progress"] + 0.05, 0.5)
-            _api_sync.execution.set_progress(
-                value=progress_state["progress"], max_value=1.0
-            )
-            time.sleep(heartbeat_interval)
-            heartbeat_count += 1
+            return cls._error_output(images, load_cfg, inf_cfg, load_error)
 
         # Phase 9: Debug log of model load metadata and request payload
         if debug:
@@ -1094,7 +1071,14 @@ class LMStudioBridgeNode(io.ComfyNode):
             debug,
         )
         if error:
-            return cls._error_output(images, load_cfg, error)
+            return cls._error_output(images, load_cfg, inf_cfg, error)
+        if not isinstance(data, dict) or not isinstance(data.get("output"), list):
+            return cls._error_output(
+                images,
+                load_cfg,
+                inf_cfg,
+                "Error: LM Studio returned an invalid chat response.",
+            )
 
         # Phase 12: Parse and return the response
         # Ensure final progress is reported

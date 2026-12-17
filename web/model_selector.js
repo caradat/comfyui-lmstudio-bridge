@@ -5,8 +5,7 @@
  * from LM Studio. Uses a reusable LMDropdown component.
  * Displays model info on selection.
  *
- * Registered via node.addDOMWidget() — the ONLY way to get DOM elements
- * rendered inside a ComfyUI node.
+ * Registered through ComfyUI's nodeCreated hook and node.addDOMWidget().
  */
 
 import { app } from "../../scripts/app.js";
@@ -35,22 +34,15 @@ const NODE_ID = "caradat.LMStudioModelSelector";
 app.registerExtension({
     name: "caradat.model_selector",
 
-    async beforeRegisterNodeDef(nodeType, nodeData) {
-        if (nodeData.name !== NODE_ID) {
+    async nodeCreated(node) {
+        if (node.comfyClass !== NODE_ID && node.type !== NODE_ID) {
             return;
         }
-
-        const onNodeCreated = nodeType.prototype.onNodeCreated;
-        nodeType.prototype.onNodeCreated = function () {
-            onNodeCreated?.apply(this, arguments);
-
-            if (this.__lmSelectorInit) {
-                return;
-            }
-            this.__lmSelectorInit = true;
-
-            initModelSelectorWidget(this);
-        };
+        if (node.__lmSelectorInit) {
+            return;
+        }
+        node.__lmSelectorInit = true;
+        initModelSelectorWidget(node);
     },
 
     loadedGraphNode(node) {
@@ -109,8 +101,9 @@ function initModelSelectorWidget(node) {
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "lm-refresh-btn";
-    btn.textContent = "🔄";
+    btn.textContent = "↻";
     btn.title = "Refresh model list";
+    btn.setAttribute("aria-label", "Refresh model list");
 
     const dropdownContainer = dropdown.create();
     row.appendChild(dropdownContainer);
@@ -150,13 +143,13 @@ function initModelSelectorWidget(node) {
 
     btn.addEventListener("click", async () => {
         btn.classList.add("lm-loading");
-        btn.textContent = "⏳";
+        btn.textContent = "…";
         statusDiv.textContent = "Refreshing…";
         try {
             await populateCombo(node, widget, dropdown, infoDiv, statusDiv);
         } finally {
             btn.classList.remove("lm-loading");
-            btn.textContent = "🔄";
+            btn.textContent = "↻";
         }
     });
 
@@ -293,23 +286,33 @@ async function populateCombo(node, widget, dropdown, infoDiv, statusDiv) {
         }
 
         const models = Array.isArray(data.models) ? data.models : [];
+        const current = getSelectedKey(node);
         widget._models = models;
 
         if (!models.length) {
-            statusDiv.textContent =
-                "ℹ️ No models found — load a model in LM Studio";
-            statusDiv.style.color = "#ff6b6b";
-            infoDiv.style.display = "none";
             dropdown.select("");
             dropdown.setItems([]);
-            setSelectedKey(node, "");
+            if (current) {
+                dropdown.setInputPlaceholder(`Saved model unavailable: ${current}`);
+                statusDiv.textContent = `Saved model not found: ${current}`;
+                infoDiv.textContent =
+                    `The saved model '${current}' is not available because this server ` +
+                    "returned an empty catalog. The saved key has been preserved.";
+                infoDiv.style.display = "block";
+                setSelectedKey(node, current);
+            } else {
+                dropdown.setInputPlaceholder("No models available");
+                statusDiv.textContent = "No models found in LM Studio";
+                infoDiv.style.display = "none";
+                setSelectedKey(node, "");
+            }
+            statusDiv.style.color = "#ff6b6b";
             return;
         }
 
         dropdown.setInputPlaceholder(`${models.length} model(s) available`);
         dropdown.setItems(models);
 
-        const current = getSelectedKey(node);
         const stillExists = models.find((m) => m.key === current);
         if (current && !stillExists) {
             dropdown.select("");
@@ -335,7 +338,7 @@ async function populateCombo(node, widget, dropdown, infoDiv, statusDiv) {
         widget._models = [];
         dropdown.setItems([]);
         infoDiv.style.display = "none";
-        statusDiv.textContent = `❌ ${error.message}`;
+        statusDiv.textContent = error.message;
         statusDiv.style.color = "#ff6b6b";
     } finally {
         if (widget._populateGeneration === generation) {

@@ -26,6 +26,7 @@ class LMStudioLoadConfigNode(io.ComfyNode):
                 io.String.Input(
                     id="model_key",
                     default="",
+                    force_input=True,
                     display_name="Model Key",
                     tooltip="Model identifier (leave empty for auto-detect)",
                 ),
