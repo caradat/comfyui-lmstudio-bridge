@@ -1,0 +1,503 @@
+{
+  "id": "8b7bd27e-24ef-4f0c-9b63-8f26ef94e00a",
+  "revision": 0,
+  "last_node_id": 4,
+  "last_link_id": 3,
+  "nodes": [
+    {
+      "id": 1,
+      "type": "caradat.LMStudioModelSelector",
+      "pos": [
+        80,
+        220
+      ],
+      "size": [
+        360,
+        300
+      ],
+      "flags": {},
+      "order": 0,
+      "mode": 0,
+      "inputs": [
+        {
+          "localized_name": "Host",
+          "name": "host",
+          "type": "STRING",
+          "widget": {
+            "name": "host"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "Port",
+          "name": "port",
+          "type": "INT",
+          "widget": {
+            "name": "port"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "API Token",
+          "name": "api_token",
+          "type": "STRING",
+          "widget": {
+            "name": "api_token"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "Model",
+          "name": "model_key",
+          "type": "COMBO",
+          "widget": {
+            "name": "model_key"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "Debug",
+          "name": "debug",
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "debug"
+          },
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "localized_name": "Model Key",
+          "name": "Model Key",
+          "type": "STRING",
+          "links": [
+            1
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "caradat.LMStudioModelSelector"
+      },
+      "widgets_values": [
+        "localhost",
+        1234,
+        "",
+        "",
+        false,
+        ""
+      ],
+      "widgets_values_named": {
+        "host": "localhost",
+        "port": 1234,
+        "api_token": "",
+        "model_key": "",
+        "debug": false,
+        "lm_model_selector": ""
+      }
+    },
+    {
+      "id": 2,
+      "type": "caradat.LMStudioInferenceConfig",
+      "pos": [
+        520,
+        180
+      ],
+      "size": [
+        380,
+        400
+      ],
+      "flags": {},
+      "order": 1,
+      "mode": 0,
+      "inputs": [
+        {
+          "localized_name": "Model Key",
+          "name": "model_key",
+          "type": "STRING",
+          "link": 1
+        },
+        {
+          "localized_name": "Temperature",
+          "name": "temperature",
+          "type": "FLOAT",
+          "widget": {
+            "name": "temperature"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "Top P",
+          "name": "top_p",
+          "type": "FLOAT",
+          "widget": {
+            "name": "top_p"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "Top K",
+          "name": "top_k",
+          "type": "INT",
+          "widget": {
+            "name": "top_k"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "Min P",
+          "name": "min_p",
+          "type": "FLOAT",
+          "widget": {
+            "name": "min_p"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "Repeat Penalty",
+          "name": "repeat_penalty",
+          "type": "FLOAT",
+          "widget": {
+            "name": "repeat_penalty"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "Max Output Tokens",
+          "name": "max_output_tokens",
+          "type": "INT",
+          "widget": {
+            "name": "max_output_tokens"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "Enable Reasoning",
+          "name": "reasoning_enabled",
+          "type": "COMBO",
+          "widget": {
+            "name": "reasoning_enabled"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "Reasoning Level",
+          "name": "reasoning_level",
+          "type": "COMBO",
+          "widget": {
+            "name": "reasoning_level"
+          },
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "localized_name": "Inference Config",
+          "name": "Inference Config",
+          "type": "LMS_INFERENCE_CONFIG",
+          "links": [
+            2
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "caradat.LMStudioInferenceConfig"
+      },
+      "widgets_values": [
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        512,
+        "Disable",
+        "Default"
+      ],
+      "widgets_values_named": {
+        "temperature": -1,
+        "top_p": -1,
+        "top_k": -1,
+        "min_p": -1,
+        "repeat_penalty": -1,
+        "max_output_tokens": 512,
+        "reasoning_enabled": "Disable",
+        "reasoning_level": "Default"
+      }
+    },
+    {
+      "id": 3,
+      "type": "caradat.LMStudioBridge",
+      "pos": [
+        980,
+        150
+      ],
+      "size": [
+        380,
+        374
+      ],
+      "flags": {},
+      "order": 2,
+      "mode": 0,
+      "inputs": [
+        {
+          "localized_name": "Images",
+          "name": "images",
+          "shape": 7,
+          "type": "IMAGE",
+          "link": null
+        },
+        {
+          "localized_name": "Load Config",
+          "name": "load_config",
+          "shape": 7,
+          "type": "LMS_LOAD_CONFIG",
+          "link": null
+        },
+        {
+          "localized_name": "Inference Config",
+          "name": "inference_config",
+          "shape": 7,
+          "type": "LMS_INFERENCE_CONFIG",
+          "link": 2
+        },
+        {
+          "localized_name": "Previous Response",
+          "name": "previous_response",
+          "shape": 7,
+          "type": "LMS_RESPONSE",
+          "link": null
+        },
+        {
+          "localized_name": "Prompt",
+          "name": "prompt",
+          "type": "STRING",
+          "widget": {
+            "name": "prompt"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "System Prompt",
+          "name": "system_prompt",
+          "type": "STRING",
+          "widget": {
+            "name": "system_prompt"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "Bypass API",
+          "name": "bypass",
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "bypass"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "Host",
+          "name": "host",
+          "type": "STRING",
+          "widget": {
+            "name": "host"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "Port",
+          "name": "port",
+          "type": "INT",
+          "widget": {
+            "name": "port"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "Timeout",
+          "name": "timeout_seconds",
+          "type": "INT",
+          "widget": {
+            "name": "timeout_seconds"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "API Token",
+          "name": "api_token",
+          "type": "STRING",
+          "widget": {
+            "name": "api_token"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "Store Chat",
+          "name": "store",
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "store"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "Max Image Dimension",
+          "name": "max_image_dimension",
+          "type": "INT",
+          "widget": {
+            "name": "max_image_dimension"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "Debug",
+          "name": "debug",
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "debug"
+          },
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "localized_name": "Images",
+          "name": "Images",
+          "type": "IMAGE",
+          "links": null
+        },
+        {
+          "localized_name": "Load Config",
+          "name": "Load Config",
+          "type": "LMS_LOAD_CONFIG",
+          "links": null
+        },
+        {
+          "localized_name": "Inference Config",
+          "name": "Inference Config",
+          "type": "LMS_INFERENCE_CONFIG",
+          "links": null
+        },
+        {
+          "localized_name": "Message",
+          "name": "Message",
+          "type": "STRING",
+          "links": [
+            3
+          ]
+        },
+        {
+          "localized_name": "Reasoning",
+          "name": "Reasoning",
+          "type": "STRING",
+          "links": null
+        },
+        {
+          "localized_name": "Response",
+          "name": "Response",
+          "type": "LMS_RESPONSE",
+          "links": null
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "caradat.LMStudioBridge"
+      },
+      "widgets_values": [
+        "Explain how local vision models can improve an image-generation workflow. Return three concise points.",
+        "You are a helpful AI assistant.",
+        false,
+        "localhost",
+        1234,
+        600,
+        "",
+        false,
+        2048,
+        false
+      ],
+      "widgets_values_named": {
+        "prompt": "Explain how local vision models can improve an image-generation workflow. Return three concise points.",
+        "system_prompt": "You are a helpful AI assistant.",
+        "bypass": false,
+        "host": "localhost",
+        "port": 1234,
+        "timeout_seconds": 600,
+        "api_token": "",
+        "store": false,
+        "max_image_dimension": 2048,
+        "debug": false
+      }
+    },
+    {
+      "id": 4,
+      "type": "PreviewAny",
+      "pos": [
+        1440,
+        200
+      ],
+      "size": [
+        360,
+        180
+      ],
+      "flags": {},
+      "order": 3,
+      "mode": 0,
+      "inputs": [
+        {
+          "localized_name": "Source",
+          "name": "source",
+          "type": "*",
+          "link": 3
+        }
+      ],
+      "outputs": [
+        {
+          "localized_name": "STRING",
+          "name": "STRING",
+          "type": "STRING",
+          "links": null
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "PreviewAny"
+      },
+      "widgets_values": [],
+      "widgets_values_named": {}
+    }
+  ],
+  "links": [
+    [
+      1,
+      1,
+      0,
+      2,
+      0,
+      "STRING"
+    ],
+    [
+      2,
+      2,
+      0,
+      3,
+      2,
+      "LMS_INFERENCE_CONFIG"
+    ],
+    [
+      3,
+      3,
+      3,
+      4,
+      0,
+      "*"
+    ]
+  ],
+  "groups": [],
+  "config": {},
+  "extra": {
+    "ds": {
+      "scale": 0.72,
+      "offset": [
+        40,
+        100
+      ]
+    }
+  },
+  "version": 0.4
+}

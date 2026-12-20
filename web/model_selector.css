@@ -1,0 +1,109 @@
+/* LM Studio Model Selector Node — Custom Widget Styles */
+
+/* Main widget container */
+.lmstudio-model-selector {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 8px;
+    background: rgba(30, 30, 30, 0.6);
+    border-radius: 6px;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    overflow: hidden;
+    width: 100%;
+}
+
+/* Combo + button row */
+.lmstudio-model-selector .lm-model-row {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+    overflow: hidden;
+}
+
+/* Refresh button */
+.lmstudio-model-selector .lm-refresh-btn {
+    padding: 4px 10px;
+    background: #2a2a2a;
+    color: #e0e0e0;
+    border: 1px solid rgba(255, 255, 255, 0.15);
+    border-radius: 4px;
+    font-size: 14px;
+    cursor: pointer;
+    transition: all 0.15s ease;
+    user-select: none;
+    line-height: 1;
+    flex-shrink: 0;
+}
+
+.lmstudio-model-selector .lm-refresh-btn:hover {
+    background: #3a3a3a;
+    border-color: rgba(255, 255, 255, 0.3);
+    transform: scale(1.05);
+}
+
+.lmstudio-model-selector .lm-refresh-btn:active {
+    transform: scale(0.98);
+    background: #1a1a1a;
+}
+
+/* Loading state */
+.lmstudio-model-selector .lm-refresh-btn.lm-loading {
+    opacity: 0.6;
+    cursor: wait;
+    pointer-events: none;
+}
+
+/* Model info preview block */
+.lmstudio-model-selector .lm-model-info {
+    padding: 8px 10px;
+    background: rgba(20, 20, 20, 0.8);
+    border-radius: 4px;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    font-size: 11px;
+    line-height: 1.5;
+    max-height: 200px;
+    overflow-y: auto;
+    font-family: "Segoe UI", "Consolas", monospace;
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
+/* Error state */
+.lmstudio-model-selector .lm-error {
+    color: #ff6b6b;
+    font-size: 11px;
+    padding: 8px 10px;
+    background: rgba(255, 107, 107, 0.1);
+    border-radius: 4px;
+    border: 1px solid rgba(255, 107, 107, 0.2);
+}
+
+/* Status message */
+.lmstudio-model-selector .lm-status {
+    font-size: 11px;
+    color: #888;
+    font-style: italic;
+    padding: 4px 8px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+/* Scrollbar styling */
+.lmstudio-model-selector .lm-model-info::-webkit-scrollbar {
+    width: 6px;
+}
+
+.lmstudio-model-selector .lm-model-info::-webkit-scrollbar-track {
+    background: transparent;
+}
+
+.lmstudio-model-selector .lm-model-info::-webkit-scrollbar-thumb {
+    background: rgba(255, 255, 255, 0.2);
+    border-radius: 3px;
+}
+
+.lmstudio-model-selector .lm-model-info::-webkit-scrollbar-thumb:hover {
+    background: rgba(255, 255, 255, 0.3);
+}
